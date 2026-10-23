@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 ### Added
+- Added a permanent Ghidra loader with live backend update, forced reinstall, status, and rollback through MCP tools and local HTTP controls. Updates drain API work across all instances while preserving program ownership, unsaved changes, selections, and undo state.
+- Added isolated reload checks covering real Ghidra databases/native decompilation, busy work, failed candidates, persistence, authentication, and an MCP stdio session that survives update and rollback.
 - Added `scripts/build_release.sh` to build versioned plugin and complete release zip archives locally.
 - Added SHA-256 checksum generation for release artifacts.
 - Added `segments_map` MCP bridge tool to produce an ordered memory segment map and optionally resolve an address to its containing segment.
@@ -16,12 +18,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Extended data type application to support optional `size` with `PATCH /data/{address}`/`data_set_type` for array/string region sizing.
 
 ### Changed
+- Release archives now separate the loader and backend JARs. Builds also produce a standalone backend artifact, and `reload_plugin.sh` uses the live update controls.
 - GitHub Actions can now build release-labeled zip assets on manual dispatch and publish them on tag builds.
 - Release zip filenames now use an explicit `release.label`, making GitHub release assets predictable for downloads and installation.
 
 ### Fixed
 - Fixed MCP bridge function name resolution path for `functions_get_callers` and `functions_get_callees` (and shared name-resolution users), preventing runtime errors like `'str' object has no attribute 'get'` when resolving by function name.
-- Fixed memory sync reliability by routing writes through EDT transaction handling for `PATCH /memory/{address}` and `PUT /memory/{address}`.
+- Memory writes and other API database mutations use serialized worker transactions, rejecting busy programs and requiring explicit opt-in for GUI-owned programs.
 - Fixed missing delete support by implementing `DELETE /memory/blocks/{identifier}` (identifier may be block start address or block name).
 
 ## [2.0.0] - 2025-11-11

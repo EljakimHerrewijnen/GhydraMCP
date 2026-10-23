@@ -14,7 +14,7 @@ class GhidraConnectionError(GhidraError):
 class GhidraAPIError(GhidraError):
     """Exception raised for API response errors."""
 
-    def __init__(self, message: str, code: str = "UNKNOWN"):
+    def __init__(self, message: str, code: str = "UNKNOWN", response_data=None):
         """Initialize GhidraAPIError.
 
         Args:
@@ -24,6 +24,7 @@ class GhidraAPIError(GhidraError):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.response_data = response_data
 
 
 class GhidraConfigError(GhidraError):

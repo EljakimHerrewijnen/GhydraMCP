@@ -379,9 +379,26 @@ def project():
 # Endpoint: GET /project/files
 
 @project.command('open-file')
-# Options: --path
+# Options: --path, --activate (GUI activation is opt-in)
 # Endpoint: POST /project/open
+
+@project.command('select-program')
+# Options: --program-id (Project:/path, or current to follow GUI)
+# Endpoint: POST /program
+
+@project.command('save')
+# Options: --program-id (defaults to API working program)
+# Endpoint: POST /program/save or /programs/{encoded_id}/save
+# Also available as: ghydra save
+
+@project.command('saveall')
+# Endpoint: POST /programs/saveall
+# Also available as: ghydra saveall
 ```
+
+API-loaded programs stay selected for API operations while you change GUI tabs. Saves use existing project files without dialogs or repository checkins. `saveall` prints per-program outcomes and exits with status 1 if any save fails, retaining partial results in JSON output.
+
+For a source already open in the GUI, create an isolated copy with `ghydra project copy-program --source-program-id 'MyProject:/sample.exe' --name analysis-copy`. GUI-owned database edits are rejected by default; the global `--allow-gui-changes` option explicitly permits them and any resulting GUI refresh/navigation effects. Analysis requires a background target.
 
 ## Implementation Pattern
 

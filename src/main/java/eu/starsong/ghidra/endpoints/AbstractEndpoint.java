@@ -8,7 +8,7 @@ import eu.starsong.ghidra.api.ResponseBuilder; // Import ResponseBuilder
 import eu.starsong.ghidra.util.DecompilerCache;
 import eu.starsong.ghidra.util.GhidraUtil; // Import GhidraUtil
 import eu.starsong.ghidra.util.HttpUtil; // Import HttpUtil
-import ghidra.app.services.ProgramManager;
+import eu.starsong.ghidra.util.ProgramAccess;
 import ghidra.framework.plugintool.PluginTool;
 import ghidra.program.model.data.Pointer;
 import ghidra.program.model.listing.Data;
@@ -110,27 +110,20 @@ public abstract class AbstractEndpoint implements GhidraJsonEndpoint {
         return decompilerCache;
     }
     
-    // Get the current program - dynamically checks for program availability at runtime
+    // Resolve the API target first; GUI tab changes must not redirect API mutations.
     protected Program getCurrentProgram() {
-        // ALWAYS try to get the current program from the tool first, regardless of the stored program
-        // This ensures we get the most up-to-date program state
         try {
             PluginTool tool = getTool();
             if (tool != null) {
-                ProgramManager programManager = tool.getService(ProgramManager.class);
-                if (programManager != null) {
-                    Program current = programManager.getCurrentProgram();
-                    if (current != null) {
-                        return current; // Return the current program from the tool
-                    }
-                }
+                return ProgramAccess.getCurrentProgram(tool);
             }
         } catch (Exception e) {
             Msg.error(this, "Error getting current program from tool", e);
+            return null;
         }
         
-        // Only fall back to the stored program if dynamic lookup fails
-        if (currentProgram != null) {
+        // Endpoints constructed for an explicit by-id resource have no tool reference.
+        if (currentProgram != null && !currentProgram.isClosed()) {
             return currentProgram;
         }
         

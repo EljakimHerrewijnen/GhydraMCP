@@ -3,6 +3,8 @@ package eu.starsong.ghidra.endpoints;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import eu.starsong.ghidra.api.ResponseBuilder;
+import eu.starsong.ghidra.util.ProgramAccess;
+import eu.starsong.ghidra.util.NonInteractiveCheckin;
 import ghidra.app.services.ProgramManager;
 import ghidra.framework.data.CheckinHandler;
 import ghidra.framework.model.*;
@@ -11,11 +13,9 @@ import ghidra.program.model.listing.Program;
 import ghidra.util.Msg;
 import ghidra.util.task.ConsoleTaskMonitor;
 
-import javax.swing.SwingUtilities;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Endpoints for project management operations (list projects, browse files, open files).
@@ -86,41 +86,14 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
                 return;
             }
 
-            final AtomicReference<DomainFolder> folderRef = new AtomicReference<>();
-            final AtomicReference<Exception> errRef = new AtomicReference<>();
-            Runnable task = () -> {
-                try {
-                    ProjectData projectData = project.getProjectData();
-                    DomainFolder folder = projectData.getRootFolder();
-                    for (String part : folderPath.split("/")) {
-                        if (part.isEmpty()) {
-                            continue;
-                        }
-                        DomainFolder next = folder.getFolder(part);
-                        if (next == null) {
-                            next = folder.createFolder(part);
-                        }
-                        folder = next;
-                    }
-                    folderRef.set(folder);
-                } catch (Exception e) {
-                    errRef.set(e);
-                }
-            };
-
-            if (SwingUtilities.isEventDispatchThread()) {
-                task.run();
-            } else {
-                SwingUtilities.invokeAndWait(task);
+            // Folder creation is project I/O; do not run it on Swing's event thread.
+            DomainFolder folder = project.getProjectData().getRootFolder();
+            for (String part : folderPath.split("/")) {
+                if (part.isEmpty()) continue;
+                DomainFolder next = folder.getFolder(part);
+                if (next == null) next = folder.createFolder(part);
+                folder = next;
             }
-
-            if (errRef.get() != null) {
-                Msg.error(this, "Error creating folder " + folderPath, errRef.get());
-                sendErrorResponse(exchange, 500, "Failed to create folder: " + errRef.get().getMessage(), "INTERNAL_ERROR");
-                return;
-            }
-
-            DomainFolder folder = folderRef.get();
             Map<String, Object> result = new HashMap<>();
             result.put("path", folder.getPathname());
             result.put("name", folder.getName());
@@ -133,7 +106,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendJsonResponse(exchange, builder.build(), 201);
         } catch (Exception e) {
             Msg.error(this, "Error in POST /folders", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -185,7 +158,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
 
         } catch (Exception e) {
             Msg.error(this, "Error in /project endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -264,7 +237,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
 
         } catch (Exception e) {
             Msg.error(this, "Error in /project/files endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -300,16 +273,8 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
                 return;
             }
 
-            // Open the file using ProgramManager
-            ProgramManager programManager = tool.getService(ProgramManager.class);
-            if (programManager == null) {
-                sendErrorResponse(exchange, 503, "ProgramManager service not available", "SERVICE_UNAVAILABLE");
-                return;
-            }
-
-            // Open the program with OPEN_CURRENT to avoid triggering analysis dialog
-            // Using the current version and programManager as the consumer
-            Program program = programManager.openProgram(file, DomainFile.DEFAULT_VERSION, ProgramManager.OPEN_CURRENT);
+            boolean activate = Boolean.parseBoolean(params.getOrDefault("activate", "false"));
+            Program program = ProgramAccess.open(tool, file, activate);
 
             if (program == null) {
                 sendErrorResponse(exchange, 500, "Failed to open file: " + filePath, "OPEN_FAILED");
@@ -320,7 +285,9 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             result.put("path", filePath);
             result.put("name", file.getName());
             result.put("opened", true);
-            result.put("message", "File opened in CodeBrowser. Use instances_discover to find the new instance.");
+            result.put("programId", project.getName() + ":" + file.getPathname());
+            result.put("activated", activate);
+            result.put("message", "Program selected for API work in this instance.");
 
             ResponseBuilder builder = new ResponseBuilder(exchange, port)
                     .success(true)
@@ -334,7 +301,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
 
         } catch (Exception e) {
             Msg.error(this, "Error in /project/open endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -387,7 +354,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendJsonResponse(exchange, builder.build(), 200);
         } catch (Exception e) {
             Msg.error(this, "Error in /server/status endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -411,10 +378,10 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             String comment = params.getOrDefault("comment", "Synced via GhydraMCP");
             boolean autoAdd = Boolean.parseBoolean(params.getOrDefault("auto_add", "true"));
             boolean keepCheckedOut = Boolean.parseBoolean(params.getOrDefault("keep_checked_out", "false"));
-            boolean exclusiveCheckout = Boolean.parseBoolean(params.getOrDefault("exclusive_checkout", "false"));
+            boolean exclusiveCheckout = Boolean.parseBoolean(params.getOrDefault("exclusive_checkout", "true"));
             boolean force = Boolean.parseBoolean(params.getOrDefault("force", "false"));
             boolean failIfModified = Boolean.parseBoolean(params.getOrDefault("fail_if_modified", "false"));
-            boolean allowMerge = Boolean.parseBoolean(params.getOrDefault("allow_merge", "true"));
+            boolean allowMerge = Boolean.parseBoolean(params.getOrDefault("allow_merge", "false"));
 
             Project project = tool.getProject();
             if (project == null) {
@@ -442,7 +409,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendJsonResponse(exchange, builder.build(), 200);
         } catch (Exception e) {
             Msg.error(this, "Error in /server/version_control/sync endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -466,10 +433,10 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             String comment = params.getOrDefault("comment", "Synced via GhydraMCP");
             boolean autoAdd = Boolean.parseBoolean(params.getOrDefault("auto_add", "true"));
             boolean keepCheckedOut = Boolean.parseBoolean(params.getOrDefault("keep_checked_out", "false"));
-            boolean exclusiveCheckout = Boolean.parseBoolean(params.getOrDefault("exclusive_checkout", "false"));
+            boolean exclusiveCheckout = Boolean.parseBoolean(params.getOrDefault("exclusive_checkout", "true"));
             boolean force = Boolean.parseBoolean(params.getOrDefault("force", "false"));
             boolean failIfModified = Boolean.parseBoolean(params.getOrDefault("fail_if_modified", "false"));
-            boolean allowMerge = Boolean.parseBoolean(params.getOrDefault("allow_merge", "true"));
+            boolean allowMerge = Boolean.parseBoolean(params.getOrDefault("allow_merge", "false"));
 
             DomainFile file = program.getDomainFile();
             Map<String, Object> syncResult = syncDomainFileToServer(file, comment, autoAdd, keepCheckedOut,
@@ -486,7 +453,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendJsonResponse(exchange, builder.build(), 200);
         } catch (Exception e) {
             Msg.error(this, "Error in /server/version_control/sync-current endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -507,10 +474,10 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             String comment = params.getOrDefault("comment", "Synced via GhydraMCP");
             boolean autoAdd = Boolean.parseBoolean(params.getOrDefault("auto_add", "true"));
             boolean keepCheckedOut = Boolean.parseBoolean(params.getOrDefault("keep_checked_out", "false"));
-            boolean exclusiveCheckout = Boolean.parseBoolean(params.getOrDefault("exclusive_checkout", "false"));
+            boolean exclusiveCheckout = Boolean.parseBoolean(params.getOrDefault("exclusive_checkout", "true"));
             boolean force = Boolean.parseBoolean(params.getOrDefault("force", "false"));
             boolean failIfModified = Boolean.parseBoolean(params.getOrDefault("fail_if_modified", "false"));
-            boolean allowMerge = Boolean.parseBoolean(params.getOrDefault("allow_merge", "true"));
+            boolean allowMerge = Boolean.parseBoolean(params.getOrDefault("allow_merge", "false"));
             boolean continueOnError = Boolean.parseBoolean(params.getOrDefault("continue_on_error", "true"));
 
             Project project = tool.getProject();
@@ -561,7 +528,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendSuccessResponse(exchange, response);
         } catch (Exception e) {
             Msg.error(this, "Error in /server/version_control/sync-bulk endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -615,7 +582,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendSuccessResponse(exchange, result);
         } catch (Exception e) {
             Msg.error(this, "Error in /server/version_control/sync-preflight endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -640,7 +607,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendSuccessResponse(exchange, result);
         } catch (Exception e) {
             Msg.error(this, "Error in /server/version_control/checkout endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -658,7 +625,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             if (!file.isCheckedOut()) {
                 throw new IllegalStateException("File is not checked out");
             }
-            file.checkin(new CheckinHandler() {
+            NonInteractiveCheckin.checkin(file, new CheckinHandler() {
                 @Override
                 public boolean keepCheckedOut() { return keepCheckedOut; }
                 @Override
@@ -674,7 +641,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendSuccessResponse(exchange, result);
         } catch (Exception e) {
             Msg.error(this, "Error in /server/version_control/checkin endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -699,7 +666,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendSuccessResponse(exchange, result);
         } catch (Exception e) {
             Msg.error(this, "Error in /server/version_control/undo_checkout endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -723,7 +690,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendSuccessResponse(exchange, result);
         } catch (Exception e) {
             Msg.error(this, "Error in /server/version_control/file-status endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -777,7 +744,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendJsonResponse(exchange, builder.build(), 200);
         } catch (Exception e) {
             Msg.error(this, "Error in /server/repository/files endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
         }
     }
 
@@ -829,7 +796,18 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             sendSuccessResponse(exchange, result);
         } catch (Exception e) {
             Msg.error(this, "Error in /server/version_history endpoint", e);
-            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage());
+            sendProjectOperationError(exchange, e);
+        }
+    }
+
+    private void sendProjectOperationError(HttpExchange exchange, Exception error) throws IOException {
+        String message = String.valueOf(error.getMessage());
+        String code = message.split(":", 2)[0];
+        if (Set.of("EXCLUSIVE_CHECKOUT_REQUIRED", "MERGE_REQUIRED", "PROGRAM_BUSY", "PROGRAM_IN_GUI",
+                "NONINTERACTIVE_CHECKIN_UNSUPPORTED").contains(code)) {
+            sendErrorResponse(exchange, 409, message, code);
+        } else {
+            sendErrorResponse(exchange, 500, "Project operation failed: " + message, "INTERNAL_ERROR");
         }
     }
 
@@ -870,6 +848,11 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
         boolean checkedOut = false;
         boolean checkedIn = false;
 
+        if (!file.isCheckedOut() && !exclusiveCheckout) {
+            throw new IllegalStateException("EXCLUSIVE_CHECKOUT_REQUIRED: silent sync requires exclusive_checkout=true");
+        }
+        if (file.isCheckedOut()) NonInteractiveCheckin.validate(file);
+
         if (failIfModified && hasLocalChanges(file)) {
             throw new IllegalStateException("Local changes detected and fail_if_modified=true");
         }
@@ -894,7 +877,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             checkedOut = true;
         }
 
-        file.checkin(new CheckinHandler() {
+        NonInteractiveCheckin.checkin(file, new CheckinHandler() {
             @Override
             public boolean keepCheckedOut() {
                 return keepCheckedOut;
@@ -1018,7 +1001,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             // Check if program is open
             ProgramManager programManager = tool.getService(ProgramManager.class);
             if (programManager != null) {
-                for (Program p : programManager.getAllOpenPrograms()) {
+                for (Program p : ProgramAccess.getOpenPrograms(tool)) {
                     if (p.getDomainFile().equals(file)) {
                         fileInfo.put("isOpen", true);
                         break;

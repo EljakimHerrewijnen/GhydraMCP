@@ -34,6 +34,7 @@ public class DecompilerCache implements DomainObjectListener {
 
     private Program currentProgram;
     private DecompInterface decompiler;
+    private boolean disposed;
 
     public DecompilerCache() {
         this.cache = Collections.synchronizedMap(
@@ -55,18 +56,13 @@ public class DecompilerCache implements DomainObjectListener {
         }
 
         Program program = function.getProgram();
-        ensureProgram(program);
-
         Address entry = function.getEntryPoint();
-        DecompileResults cached = cache.get(entry);
-        if (cached != null) {
-            return cached;
-        }
-
         decompLock.lock();
         try {
-            // Double-check after acquiring lock
-            cached = cache.get(entry);
+            if (disposed) return null;
+            // Program selection and address-keyed cache reads must be atomic together.
+            ensureProgram(program);
+            DecompileResults cached = cache.get(entry);
             if (cached != null) {
                 return cached;
             }
@@ -113,16 +109,35 @@ public class DecompilerCache implements DomainObjectListener {
         cache.clear();
     }
 
+    /** Release an idle program before API deletion; an active decompile stays busy. */
+    public boolean releaseProgramIfIdle(Program program) {
+        if (!decompLock.tryLock()) return false;
+        try {
+            if (currentProgram == program) {
+                cache.clear();
+                disposeDecompiler();
+                currentProgram.removeListener(this);
+                currentProgram.release(this);
+                currentProgram = null;
+            }
+            return true;
+        } finally {
+            decompLock.unlock();
+        }
+    }
+
     /**
      * Dispose the decompiler and unregister listener. Call on plugin shutdown.
      */
     public void dispose() {
         decompLock.lock();
         try {
+            disposed = true;
             cache.clear();
             disposeDecompiler();
             if (currentProgram != null) {
                 currentProgram.removeListener(this);
+                currentProgram.release(this);
                 currentProgram = null;
             }
         } finally {
@@ -154,6 +169,11 @@ public class DecompilerCache implements DomainObjectListener {
             disposeDecompiler();
             if (currentProgram != null) {
                 currentProgram.removeListener(this);
+                currentProgram.release(this);
+            }
+            currentProgram = null;
+            if (program != null && !program.addConsumer(this)) {
+                throw new IllegalStateException("Program has been closed");
             }
             currentProgram = program;
             if (currentProgram != null) {

@@ -24,6 +24,16 @@
     </fileSets>
 
     <files>
+        <file>
+            <source>${project.basedir}/reload_plugin.sh</source>
+            <outputDirectory>/</outputDirectory>
+            <fileMode>0755</fileMode>
+        </file>
+        <file>
+            <source>${project.build.directory}/GhydraMCP-backend.jar</source>
+            <outputDirectory>/</outputDirectory>
+            <fileMode>0644</fileMode>
+        </file>
         <!-- Include the inner ZIP directly from target -->
         <file>
             <source>${project.build.directory}/${plugin.zip.filename}</source>

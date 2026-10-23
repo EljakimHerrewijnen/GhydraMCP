@@ -93,6 +93,17 @@ public class HttpUtil {
      * Sends a standardized error response using ResponseBuilder.
      */
      public static void sendErrorResponse(HttpExchange exchange, int statusCode, String message, String errorCode, int port) throws IOException {
+        // Legacy endpoints wrap transaction exceptions in endpoint-specific errors.
+        // Preserve the actionable policy/busy result across all those handlers.
+        if (message != null) {
+            for (String code : new String[]{"PROGRAM_IN_GUI", "PROGRAM_BUSY"}) {
+                if (message.contains(code + ":") || message.equals(code)) {
+                    statusCode = 409;
+                    errorCode = code;
+                    break;
+                }
+            }
+        }
         ResponseBuilder builder = new ResponseBuilder(exchange, port)
             .success(false)
             .error(message, errorCode);

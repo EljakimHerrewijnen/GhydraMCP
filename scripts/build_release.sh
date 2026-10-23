@@ -6,7 +6,7 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/build_release.sh [--label <release-label>] [--skip-tests]
 
-Builds the Ghidra plugin zip and the complete release zip.
+Builds the Ghidra plugin zip, complete release zip, and standalone backend JAR.
 
 Options:
   --label       Release label used in generated filenames.
@@ -52,7 +52,19 @@ if [[ -z "$release_label" ]]; then
   release_label="$(git -C "$repo_root" rev-parse --short HEAD)-$(date -u +%Y%m%d-%H%M%S)"
 fi
 
+if [[ ! "$release_label" =~ ^[[:alnum:]][[:alnum:].+_-]*$ ]]; then
+  echo "Release label must be a filename component containing letters, digits, '.', '+', '_' or '-'." >&2
+  exit 1
+fi
+
 maven_args=("-B" "clean" "package" "-Drelease.label=$release_label")
+
+if [[ -n "${GHIDRA_HOME:-}" && -f "$GHIDRA_HOME/Ghidra/application.properties" ]]; then
+  ghidra_version="$(sed -n 's/^application.version=//p' "$GHIDRA_HOME/Ghidra/application.properties" | tr -d '\r')"
+  if [[ -n "$ghidra_version" ]]; then
+    maven_args+=("-Dghidra.version=$ghidra_version")
+  fi
+fi
 
 if [[ "$skip_tests" == "true" ]]; then
   maven_args+=("-DskipTests")
@@ -61,13 +73,15 @@ fi
 cd "$repo_root"
 mvn "${maven_args[@]}"
 
+cp target/GhydraMCP-backend.jar "target/GhydraMCP-backend-${release_label}.jar"
 checksum_file="target/GhydraMCP-${release_label}-SHA256SUMS.txt"
 (
   cd target
-  sha256sum "GhydraMCP-${release_label}.zip" "GhydraMCP-Complete-${release_label}.zip"
+  sha256sum "GhydraMCP-${release_label}.zip" "GhydraMCP-Complete-${release_label}.zip" "GhydraMCP-backend-${release_label}.jar"
 ) > "$checksum_file"
 
 printf 'Built release artifacts:\n'
 printf '  %s\n' "$repo_root/target/GhydraMCP-${release_label}.zip"
 printf '  %s\n' "$repo_root/target/GhydraMCP-Complete-${release_label}.zip"
+printf '  %s\n' "$repo_root/target/GhydraMCP-backend-${release_label}.jar"
 printf '  %s\n' "$repo_root/$checksum_file"

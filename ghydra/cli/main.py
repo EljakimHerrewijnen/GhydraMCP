@@ -15,9 +15,10 @@ from ..formatters import JSONFormatter, TableFormatter
 @click.option('--json', 'output_json', is_flag=True, help='Output raw JSON instead of formatted text')
 @click.option('--no-color', is_flag=True, help='Disable colored output')
 @click.option('--verbose', '-v', is_flag=True, help='Enable verbose output')
+@click.option('--allow-gui-changes', is_flag=True, help='Allow edits to GUI-owned programs, which may refresh or restore GUI state')
 @click.version_option(version=__version__, prog_name='ghydra')
 @click.pass_context
-def cli(ctx, host, port, output_json, no_color, verbose):
+def cli(ctx, host, port, output_json, no_color, verbose, allow_gui_changes):
     """Ghydra CLI - Interact with Ghidra reverse engineering tool.
 
     This CLI provides command-line access to all Ghidra functionality exposed
@@ -66,6 +67,8 @@ def cli(ctx, host, port, output_json, no_color, verbose):
         port=config.default_port,
         timeout=config.timeout
     )
+    if allow_gui_changes:
+        client.session.params['allowGui'] = 'true'
 
     # Create formatter
     if output_json:
@@ -112,6 +115,8 @@ cli.add_command(analysis.analysis)
 cli.add_command(ui.ui)
 cli.add_command(comments.comments)
 cli.add_command(project.project)
+cli.add_command(project.save_program, name='save')
+cli.add_command(project.save_all_programs, name='saveall')
 cli.add_command(classes.classes)
 cli.add_command(symbols.symbols)
 cli.add_command(segments.segments)

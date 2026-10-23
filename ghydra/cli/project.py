@@ -1,5 +1,8 @@
 """Project management commands."""
 
+import json
+from urllib.parse import quote
+
 import click
 
 from ..client.exceptions import GhidraError
@@ -81,12 +84,12 @@ def list_files(ctx, folder, recursive, offset, limit):
 
 @project.command('open-file')
 @click.option('--path', required=True, help='Path to file (e.g., "/malware.exe")')
+@click.option('--activate', is_flag=True, help='Also select the program in the GUI')
 @click.pass_context
-def open_file(ctx, path):
-    """Open a file from the project in CodeBrowser.
+def open_file(ctx, path, activate):
+    """Silently load and select a program for API work in this instance.
 
-    This opens the file in a new CodeBrowser window (new instance).
-    Use 'ghydra instances discover' to find the new instance.
+    The GUI tab stays unchanged unless --activate is supplied.
 
     \b
     Example:
@@ -96,15 +99,73 @@ def open_file(ctx, path):
     formatter = ctx.obj['formatter']
 
     try:
-        data = {'path': path}
+        data = {'path': path, 'activate': activate}
 
         response = client.post('project/open', json_data=data)
         output = formatter.format_simple_result(response)
         click.echo(output)
 
-        click.echo("\nTip: Run 'ghydra instances discover' to find the new instance", err=True)
-
     except GhidraError as e:
         error_output = formatter.format_error(e)
         rich_echo(error_output, err=True)
+        ctx.exit(1)
+
+
+@project.command('select-program')
+@click.option('--program-id', required=True, help='Project:/path ID, or current to follow the GUI')
+@click.pass_context
+def select_program(ctx, program_id):
+    """Select an open API program without changing the GUI tab."""
+    try:
+        response = ctx.obj['client'].post('program', json_data={'programId': program_id})
+        click.echo(ctx.obj['formatter'].format_simple_result(response))
+    except GhidraError as e:
+        rich_echo(ctx.obj['formatter'].format_error(e), err=True)
+        ctx.exit(1)
+
+
+@project.command('copy-program')
+@click.option('--source-program-id', required=True, help='Source Project:/path ID (saved state)')
+@click.option('--name', required=True, help='New program name')
+@click.option('--folder', default='/', help='Destination project folder')
+@click.pass_context
+def copy_program(ctx, source_program_id, name, folder):
+    """Copy a saved program and select the copy for background API work."""
+    try:
+        response = ctx.obj['client'].post('programs/copy', json_data={
+            'sourceProgramId': source_program_id, 'name': name, 'folder': folder,
+            'open': True, 'activate': False,
+        })
+        click.echo(json.dumps(response if ctx.obj['output_json'] else response['result'], indent=2))
+    except GhidraError as e:
+        rich_echo(ctx.obj['formatter'].format_error(e), err=True)
+        ctx.exit(1)
+
+
+@project.command('save')
+@click.option('--program-id', default='current', help='Project:/path ID (default: API working program)')
+@click.pass_context
+def save_program(ctx, program_id):
+    """Save an open program to its existing project file without dialogs."""
+    endpoint = 'program/save' if program_id == 'current' else f'programs/{quote(program_id, safe="")}/save'
+    _save(ctx, endpoint)
+
+
+@project.command('saveall')
+@click.pass_context
+def save_all_programs(ctx):
+    """Save all open programs in this instance, including background programs."""
+    _save(ctx, 'programs/saveall')
+
+
+def _save(ctx, endpoint):
+    try:
+        response = ctx.obj['client'].post(endpoint, json_data={})
+        # Keep counts and per-program outcomes visible in text and JSON modes.
+        click.echo(json.dumps(response if ctx.obj['output_json'] else response['result'], indent=2))
+    except GhidraError as e:
+        if getattr(e, 'response_data', None):
+            click.echo(json.dumps(e.response_data, indent=2))
+        else:
+            rich_echo(ctx.obj['formatter'].format_error(e), err=True)
         ctx.exit(1)

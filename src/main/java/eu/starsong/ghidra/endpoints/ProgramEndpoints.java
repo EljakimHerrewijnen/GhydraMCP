@@ -6,6 +6,10 @@ import eu.starsong.ghidra.api.ResponseBuilder;
 import eu.starsong.ghidra.model.ProgramInfo;
 import eu.starsong.ghidra.util.GhidraUtil;
 import eu.starsong.ghidra.util.HttpUtil;
+import eu.starsong.ghidra.util.ProgramAccess;
+import eu.starsong.ghidra.util.ProgramPersistence;
+import eu.starsong.ghidra.util.ApiAnalysis;
+import eu.starsong.ghidra.util.DecompilerCache;
 import eu.starsong.ghidra.util.TransactionHelper;
 import ghidra.app.services.ProgramManager;
 import ghidra.framework.model.DomainFile;
@@ -22,12 +26,14 @@ import ghidra.program.model.lang.LanguageID;
 import ghidra.program.model.lang.LanguageNotFoundException;
 import ghidra.program.model.listing.Program;
 import ghidra.program.util.DefaultLanguageService;
+import ghidra.program.util.GhidraProgramUtilities;
 import ghidra.util.Msg;
 import ghidra.util.task.TaskMonitor;
 
 import javax.swing.SwingUtilities;
 import java.io.IOException;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -44,7 +50,11 @@ public class ProgramEndpoints extends AbstractEndpoint {
     private final PluginTool tool;
 
     public ProgramEndpoints(Program program, int port, PluginTool tool) {
-        super(program, port);
+        this(program, port, tool, null);
+    }
+
+    public ProgramEndpoints(Program program, int port, PluginTool tool, DecompilerCache cache) {
+        super(program, port, cache);
         this.tool = tool;
     }
     
@@ -59,6 +69,9 @@ public class ProgramEndpoints extends AbstractEndpoint {
 
         // Program collection: GET lists programs, POST creates a new empty program.
         server.createContext("/programs", this::handleProgramsCollection);
+        server.createContext("/programs/copy", this::handleCopyProgram);
+        server.createContext("/program/save", this::handleSaveProgram);
+        server.createContext("/programs/saveall", this::handleSaveAllPrograms);
 
         // Register address and function endpoints
         server.createContext("/address", this::handleCurrentAddress);
@@ -128,7 +141,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
         
         // Filter for program files and convert to ProgramInfo
         for (DomainFile file : allFiles) {
-            if (file.getContentType().equals(Program.class.getName())) {
+            if (Program.class.isAssignableFrom(file.getDomainObjectClass())) {
                 String programId = project.getName() + ":" + file.getPathname();
                 
                 ProgramInfo info = ProgramInfo.builder()
@@ -186,7 +199,8 @@ public class ProgramEndpoints extends AbstractEndpoint {
      *   languageId     (optional) Ghidra LanguageID, default "AARCH64:LE:64:v8A"
      *   compilerSpecId (optional) compiler-spec id; default = language default
      *   folder         (optional) project folder path, default "/" (created if missing)
-     *   open           (optional) open + make current after creation, default true
+     *   open           (optional) open for API work after creation, default true
+     *   activate       (optional) also select in GUI, default false
      */
     private void handleCreateProgram(HttpExchange exchange) throws IOException {
         try {
@@ -201,6 +215,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
             final String compilerSpecId = params.get("compilerSpecId");
             final String folderPath = params.getOrDefault("folder", "/");
             final boolean openProgram = !"false".equalsIgnoreCase(params.getOrDefault("open", "true"));
+            final boolean activate = Boolean.parseBoolean(params.getOrDefault("activate", "false"));
 
             final Project project = tool.getProject();
             if (project == null) {
@@ -234,8 +249,8 @@ public class ProgramEndpoints extends AbstractEndpoint {
             final AtomicReference<DomainFile> fileRef = new AtomicReference<>();
             final AtomicReference<Exception> errRef = new AtomicReference<>();
 
-            // Create the folder + empty program + save on the Swing thread.
-            runOnSwing(() -> {
+            // Database creation and disk I/O stay off the Swing thread.
+            {
                 Object consumer = new Object();
                 ProgramDB program = null;
                 try {
@@ -253,7 +268,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
                         program.release(consumer);
                     }
                 }
-            });
+            }
 
             if (errRef.get() != null) {
                 Exception e = errRef.get();
@@ -270,11 +285,8 @@ public class ProgramEndpoints extends AbstractEndpoint {
             final DomainFile df = fileRef.get();
             boolean opened = false;
             if (openProgram) {
-                ProgramManager pm = tool.getService(ProgramManager.class);
-                if (pm != null) {
-                    runOnSwing(() -> pm.openProgram(df));
-                    opened = true;
-                }
+                ProgramAccess.open(tool, df, activate);
+                opened = true;
             }
 
             String programId = project.getName() + ":" + df.getPathname();
@@ -285,6 +297,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
             result.put("languageId", language.getLanguageID().getIdAsString());
             result.put("compilerSpecId", compilerSpec.getCompilerSpecID().getIdAsString());
             result.put("open", opened);
+            result.put("activated", opened && activate);
 
             ResponseBuilder builder = new ResponseBuilder(exchange, port)
                 .success(true)
@@ -300,8 +313,214 @@ public class ProgramEndpoints extends AbstractEndpoint {
     }
 
     /**
+     * Copy a project program without exporting and re-importing its bytes.
+     *
+     * This preserves the complete Ghidra database: analysis, labels, comments,
+     * data types, and bookmarks. The target must be a new project file.
+     */
+    private void handleCopyProgram(HttpExchange exchange) throws IOException {
+        if (!"POST".equals(exchange.getRequestMethod())) {
+            sendErrorResponse(exchange, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED");
+            return;
+        }
+        try {
+            Map<String, String> params = parseJsonPostParams(exchange);
+            String sourceId = params.get("sourceProgramId");
+            String targetName = params.get("name");
+            String folderPath = params.getOrDefault("folder", "/");
+            boolean openProgram = "true".equalsIgnoreCase(params.getOrDefault("open", "false"));
+            boolean activate = Boolean.parseBoolean(params.getOrDefault("activate", "false"));
+            if (sourceId == null || sourceId.trim().isEmpty() || targetName == null ||
+                    targetName.trim().isEmpty() || targetName.contains("/")) {
+                sendErrorResponse(exchange, 400,
+                    "sourceProgramId and a single-component name are required", "MISSING_PARAMETER");
+                return;
+            }
+
+            String[] sourceParts = sourceId.split(":", 2);
+            Project project = tool.getProject();
+            if (project == null) {
+                sendErrorResponse(exchange, 503, "No project is currently open", "NO_PROJECT_OPEN");
+                return;
+            }
+            if (sourceParts.length != 2 || !project.getName().equals(sourceParts[0])) {
+                sendErrorResponse(exchange, 404, "Source program is not in the open project", "PROJECT_NOT_FOUND");
+                return;
+            }
+            DomainFile source = project.getProjectData().getFile(sourceParts[1]);
+            if (source == null || !Program.class.isAssignableFrom(source.getDomainObjectClass())) {
+                sendErrorResponse(exchange, 404, "Source program was not found", "PROGRAM_NOT_FOUND");
+                return;
+            }
+            if (source.isChanged()) {
+                sendErrorResponse(exchange, 409, "Save the source program before copying it", "UNSAVED_CHANGES");
+                return;
+            }
+
+            AtomicReference<DomainFile> copiedRef = new AtomicReference<>();
+            AtomicReference<Exception> errorRef = new AtomicReference<>();
+            {
+                try {
+                    DomainFolder folder = ensureFolder(project, folderPath);
+                    if (folder.getFile(targetName) != null) {
+                        throw new IllegalStateException("ALREADY_EXISTS");
+                    }
+                    DomainFile copied = source.copyTo(folder, TaskMonitor.DUMMY);
+                    if (!targetName.equals(copied.getName())) {
+                        copied = copied.setName(targetName);
+                    }
+                    copiedRef.set(copied);
+                } catch (Exception e) {
+                    errorRef.set(e);
+                }
+            }
+            if (errorRef.get() != null) {
+                Exception error = errorRef.get();
+                if ("ALREADY_EXISTS".equals(error.getMessage())) {
+                    sendErrorResponse(exchange, 409,
+                        "Program already exists: " + folderPath + "/" + targetName, "ALREADY_EXISTS");
+                } else {
+                    sendErrorResponse(exchange, 500, "Failed to copy program: " + error.getMessage(),
+                        "COPY_FAILED");
+                }
+                return;
+            }
+
+            DomainFile copied = copiedRef.get();
+            if (openProgram) {
+                ProgramAccess.open(tool, copied, activate);
+            }
+            String programId = project.getName() + ":" + copied.getPathname();
+            Map<String, Object> result = new HashMap<>();
+            result.put("programId", programId);
+            result.put("path", copied.getPathname());
+            result.put("name", copied.getName());
+            result.put("open", openProgram);
+            result.put("activated", openProgram && activate);
+            ResponseBuilder builder = new ResponseBuilder(exchange, port)
+                .success(true)
+                .result(result)
+                .addLink("self", "/programs/" + programId);
+            sendJsonResponse(exchange, builder.build(), 201);
+        } catch (Exception e) {
+            Msg.error(this, "Error in POST /programs/copy", e);
+            sendErrorResponse(exchange, 500, "Internal server error: " + e.getMessage(), "INTERNAL_ERROR");
+        }
+    }
+
+    private void handleSaveProgram(HttpExchange exchange) throws IOException {
+        handleSaveProgram(exchange, "current");
+    }
+
+    private void handleSaveProgram(HttpExchange exchange, String programId) throws IOException {
+        if (!"POST".equals(exchange.getRequestMethod())) {
+            sendErrorResponse(exchange, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED");
+            return;
+        }
+        Program program = findOpenProgram(exchange, programId);
+        if (program == null) {
+            return;
+        }
+        Project project = tool.getProject();
+        Map<String, Object> result = ProgramPersistence.save(program,
+            project == null ? "unknown" : project.getName());
+        boolean success = !"failed".equals(result.get("status"));
+        ResponseBuilder builder = new ResponseBuilder(exchange, port).success(success).result(result);
+        int status = 200;
+        if (!success) {
+            @SuppressWarnings("unchecked")
+            Map<String, String> error = (Map<String, String>) result.get("error");
+            builder.error(error.get("message"), error.get("code"));
+            status = "PROGRAM_BUSY".equals(error.get("code")) ? 409 :
+                "NOT_WRITABLE".equals(error.get("code")) ? 403 : 500;
+        }
+        builder.addLink("self", exchange.getRequestURI().getRawPath(), "POST");
+        sendJsonResponse(exchange, builder.build(), status);
+    }
+
+    private void handleSaveAllPrograms(HttpExchange exchange) throws IOException {
+        if (!"POST".equals(exchange.getRequestMethod())) {
+            sendErrorResponse(exchange, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED");
+            return;
+        }
+        ProgramManager manager = tool.getService(ProgramManager.class);
+        if (manager == null) {
+            sendErrorResponse(exchange, 503, "ProgramManager service not available", "SERVICE_UNAVAILABLE");
+            return;
+        }
+        Project project = tool.getProject();
+        String projectName = project == null ? "unknown" : project.getName();
+        List<Map<String, Object>> results = new ArrayList<>();
+        int saved = 0;
+        int failed = 0;
+        for (Program program : ProgramAccess.getOpenPrograms(tool)) {
+            Map<String, Object> result = ProgramPersistence.save(program, projectName);
+            results.add(result);
+            if ("saved".equals(result.get("status"))) {
+                saved++;
+            } else if ("failed".equals(result.get("status"))) {
+                failed++;
+            }
+        }
+        Map<String, Object> result = Map.of("programs", results, "saved", saved,
+            "failed", failed, "unchanged", results.size() - saved - failed);
+        ResponseBuilder builder = new ResponseBuilder(exchange, port)
+            .success(failed == 0).result(result)
+            .addLink("self", "/programs/saveall", "POST");
+        if (failed > 0) {
+            builder.error("Some programs could not be saved; inspect result.programs", "SAVE_ALL_INCOMPLETE");
+        }
+        // Multi-status preserves per-program results even when only some saves fail.
+        sendJsonResponse(exchange, builder.build(), failed == 0 ? 200 : 207);
+    }
+
+    private Program findOpenProgram(HttpExchange exchange, String programId) throws IOException {
+        if ("current".equals(programId)) {
+            Program program = getCurrentProgram();
+            if (program == null) {
+                sendErrorResponse(exchange, 400, "No API program is currently open", "NO_PROGRAM_OPEN");
+            }
+            return program;
+        }
+        if (programId == null || !programId.contains(":")) {
+            sendErrorResponse(exchange, 400, "Expected programId in Project:/path format", "INVALID_PROGRAM_ID");
+            return null;
+        }
+        Project project = tool.getProject();
+        if (project == null) {
+            sendErrorResponse(exchange, 503, "No project is currently open", "NO_PROJECT_OPEN");
+            return null;
+        }
+        String[] parts = programId.split(":", 2);
+        if (!project.getName().equals(parts[0])) {
+            sendErrorResponse(exchange, 404, "Project not found: " + parts[0], "PROJECT_NOT_FOUND");
+            return null;
+        }
+        DomainFile file = project.getProjectData().getFile(parts[1]);
+        if (file == null) {
+            sendErrorResponse(exchange, 404, "Program not found: " + parts[1], "PROGRAM_NOT_FOUND");
+            return null;
+        }
+        Program program = getOpenProgram(file);
+        if (program == null) {
+            sendErrorResponse(exchange, 400, "Program is not open: " + parts[1], "PROGRAM_NOT_OPEN");
+        }
+        return program;
+    }
+
+    private Program getGuiProgram() {
+        ProgramManager manager = tool == null ? null : tool.getService(ProgramManager.class);
+        return manager == null ? null : manager.getCurrentProgram();
+    }
+
+    private String programResourcePath(Program program) {
+        String id = tool.getProject().getName() + ":" + program.getDomainFile().getPathname();
+        return "/programs/" + URLEncoder.encode(id, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    /**
      * Ensure a project folder path exists, creating intermediate folders as needed.
-     * Must be called on the Swing thread (mutates project data).
+     * Project database operations do not require the Swing thread.
      */
     private DomainFolder ensureFolder(Project project, String folderPath) throws Exception {
         ProjectData projectData = project.getProjectData();
@@ -427,7 +646,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
         }
         
         // Check if it's a program
-        if (!file.getContentType().equals(Program.class.getName())) {
+        if (!Program.class.isAssignableFrom(file.getDomainObjectClass())) {
             sendErrorResponse(exchange, 400, "File is not a program: " + filePath, "NOT_A_PROGRAM");
             return;
         }
@@ -441,7 +660,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
             .result(info);
         
         // Add HATEOAS links
-        String encodedProgramId = URLDecoder.decode(programId, StandardCharsets.UTF_8);
+        String encodedProgramId = URLEncoder.encode(programId, StandardCharsets.UTF_8).replace("+", "%20");
         builder.addLink("self", "/programs/" + encodedProgramId);
         builder.addLink("project", "/projects/" + projectName);
         
@@ -453,6 +672,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
         builder.addLink("memory", "/programs/" + encodedProgramId + "/memory");
         builder.addLink("xrefs", "/programs/" + encodedProgramId + "/xrefs");
         builder.addLink("analysis", "/programs/" + encodedProgramId + "/analysis");
+        builder.addLink("save", "/programs/" + encodedProgramId + "/save", "POST");
         
         sendJsonResponse(exchange, builder.build(), 200);
     }
@@ -486,28 +706,35 @@ public class ProgramEndpoints extends AbstractEndpoint {
                 return;
             }
 
-            final AtomicReference<Exception> errRef = new AtomicReference<>();
-            runOnSwing(() -> {
-                try {
-                    // Close it first if it is open, then delete from the project.
-                    Program open = getOpenProgram(file);
-                    if (open != null) {
-                        ProgramManager pm = tool.getService(ProgramManager.class);
-                        if (pm != null) {
-                            pm.closeProgram(open, true);
-                        }
-                    }
-                    file.delete();
-                } catch (Exception e) {
-                    errRef.set(e);
+            Program open = getOpenProgram(file);
+            if (open != null) {
+                ProgramManager pm = tool.getService(ProgramManager.class);
+                boolean inGui = ProgramAccess.isInGui(open) ||
+                    (pm != null && (pm.getCurrentProgram() == open || pm.isVisible(open)));
+                boolean allowGui = Boolean.parseBoolean(parseQueryParams(exchange).getOrDefault("allowGui", "false"));
+                if (inGui && !allowGui) {
+                    sendErrorResponse(exchange, 409,
+                        "Program is open in the GUI; close it there or explicitly pass allowGui=true",
+                        "PROGRAM_IN_GUI");
+                    return;
                 }
-            });
-
-            if (errRef.get() != null) {
-                Msg.error(this, "Error deleting program " + filePath, errRef.get());
-                sendErrorResponse(exchange, 500, "Failed to delete program: " + errRef.get().getMessage(), "INTERNAL_ERROR");
-                return;
+                if (open.isLocked() || open.getCurrentTransactionInfo() != null || ApiAnalysis.isRunning(open)) {
+                    sendErrorResponse(exchange, 409, "Program is busy", "PROGRAM_BUSY");
+                    return;
+                }
+                if (decompilerCache != null && !decompilerCache.releaseProgramIfIdle(open)) {
+                    sendErrorResponse(exchange, 409, "Decompiler is busy", "PROGRAM_BUSY");
+                    return;
+                }
+                if (pm != null && java.util.Arrays.asList(pm.getAllOpenPrograms()).contains(open)) {
+                    runOnSwing(() -> {
+                        if (!pm.closeProgram(open, true)) throw new IllegalStateException("Program could not be closed");
+                    });
+                }
+                ProgramAccess.release(tool, open);
             }
+            // Project deletion is disk I/O. Only an explicitly requested GUI close ran on EDT.
+            file.delete();
 
             Map<String, Object> result = new HashMap<>();
             result.put("programId", programId);
@@ -530,6 +757,22 @@ public class ProgramEndpoints extends AbstractEndpoint {
     public void handleProgramInfo(HttpExchange exchange) throws IOException {
         try {
             String method = exchange.getRequestMethod();
+
+            if ("POST".equals(method)) {
+                Map<String, String> params = parseJsonPostParams(exchange);
+                String programId = params.get("programId");
+                if ("current".equals(programId)) {
+                    ProgramAccess.followGui(tool);
+                } else {
+                    Program selected = findOpenProgram(exchange, programId);
+                    if (selected == null) {
+                        return;
+                    }
+                    ProgramAccess.select(tool, selected);
+                }
+                sendSuccessResponse(exchange, Map.of("selected", true, "programId", programId));
+                return;
+            }
             
             if ("GET".equals(method)) {
                 // Get current program details
@@ -564,6 +807,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
                 builder.addLink("memory", "/memory");
                 builder.addLink("xrefs", "/xrefs");
                 builder.addLink("analysis", "/analysis");
+                builder.addLink("save", "/program/save", "POST");
                 
                 sendJsonResponse(exchange, builder.build(), 200);
             } else {
@@ -722,6 +966,11 @@ public class ProgramEndpoints extends AbstractEndpoint {
         
         // Decode the program ID
         String programId = URLDecoder.decode(encodedProgramId, StandardCharsets.UTF_8);
+
+        if ("save".equals(resource)) {
+            handleSaveProgram(exchange, programId);
+            return;
+        }
         
         // Check if the program ID is "current"
         boolean isCurrentProgram = "current".equals(programId);
@@ -769,7 +1018,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
             }
             
             // Check if it's a program
-            if (!file.getContentType().equals(Program.class.getName())) {
+            if (!Program.class.isAssignableFrom(file.getDomainObjectClass())) {
                 sendErrorResponse(exchange, 400, "File is not a program: " + filePath, "NOT_A_PROGRAM");
                 return;
             }
@@ -836,7 +1085,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
             return false;
         }
         
-        for (Program program : programManager.getAllOpenPrograms()) {
+        for (Program program : ProgramAccess.getOpenPrograms(tool)) {
             if (program.getDomainFile().equals(file)) {
                 return true;
             }
@@ -854,7 +1103,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
             return null;
         }
         
-        for (Program program : programManager.getAllOpenPrograms()) {
+        for (Program program : ProgramAccess.getOpenPrograms(tool)) {
             if (program.getDomainFile().equals(file)) {
                 return program;
             }
@@ -894,8 +1143,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
             long memorySize = program.getMemory().getSize();
             builder.memorySize(memorySize);
             
-            // Check if analysis is complete (this is a placeholder - actual implementation would check analysis status)
-            builder.analysisComplete(true);
+            builder.analysisComplete(GhidraProgramUtilities.isAnalyzed(program));
         }
         
         return builder.build();
@@ -931,8 +1179,8 @@ public class ProgramEndpoints extends AbstractEndpoint {
         long memorySize = program.getMemory().getSize();
         builder.memorySize(memorySize);
         
-        // Check if analysis is complete (this is a placeholder - actual implementation would check analysis status)
-        builder.analysisComplete(true);
+        // Suppressing the initial prompt does not mean analysis has run.
+        builder.analysisComplete(GhidraProgramUtilities.isAnalyzed(program));
         
         return builder.build();
     }
@@ -1503,46 +1751,14 @@ public class ProgramEndpoints extends AbstractEndpoint {
         try {
             String method = exchange.getRequestMethod();
             
-            // Check if this is a request for a specific analysis resource
-            if (path.isEmpty() || path.equals("/")) {
-                // Default analysis endpoint - can be extended to provide analysis status
-                if ("GET".equals(method)) {
-                    // Return basic analysis info
-                    Map<String, Object> analysisInfo = new HashMap<>();
-                    analysisInfo.put("program", program.getName());
-                    analysisInfo.put("analysis_enabled", true); // Simplified version
-                    
-                    // Get list of analyzers (this is a simplified version)
-                    List<String> analyzers = new ArrayList<>();
-                    analyzers.add("Function Start Analyzer");
-                    analyzers.add("Basic Block Model Analyzer");
-                    analyzers.add("Reference Analyzer");
-                    analyzers.add("Call Convention Analyzer");
-                    analyzers.add("Data Reference Analyzer");
-                    analyzers.add("Decompiler Parameter ID");
-                    analyzers.add("Stack Analyzer");
-                    // ... add other analyzers as needed
-                    
-                    analysisInfo.put("available_analyzers", analyzers);
-                    
-                    // Build response
-                    ResponseBuilder builder = new ResponseBuilder(exchange, port)
-                        .success(true)
-                        .result(analysisInfo);
-                    
-                    // Add HATEOAS links
-                    builder.addLink("self", "/programs/current/analysis");
-                    builder.addLink("program", "/programs/current");
-                    builder.addLink("analyze", "/programs/current/analysis", "POST");
-                    builder.addLink("callgraph", "/programs/current/analysis/callgraph");
-                    
-                    sendJsonResponse(exchange, builder.build(), 200);
-                } else if ("POST".equals(method)) {
-                    // Trigger analysis
-                    handleRunAnalysis(exchange, program);
-                } else {
-                    sendErrorResponse(exchange, 405, "Method Not Allowed", "METHOD_NOT_ALLOWED");
-                }
+            AnalysisEndpoints analysis = new AnalysisEndpoints(program, port);
+            if (path.equals("/status")) {
+                analysis.handleAnalysisStatus(exchange);
+            } else if (path.equals("/run")) {
+                analysis.handleAnalysisRun(exchange);
+            } else if (path.isEmpty() || path.equals("/")) {
+                if ("GET".equals(method)) analysis.handleAnalysisStatus(exchange);
+                else analysis.handleAnalysisRun(exchange);
             } else if (path.equals("/callgraph") || path.startsWith("/callgraph/")) {
                 // Handle call graph generation - for backward compatibility 
                 handleCallGraph(exchange);
@@ -1587,7 +1803,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
             result.put("address", currentAddress);
             
             // Get program name if available
-            Program program = getCurrentProgram();
+            Program program = getGuiProgram();
             if (program != null) {
                 result.put("program", program.getName());
             }
@@ -1602,15 +1818,17 @@ public class ProgramEndpoints extends AbstractEndpoint {
             
             // If we have a current program, add a link to get memory at this address
             if (program != null) {
-                builder.addLink("memory", "/memory/" + currentAddress + "?length=16");
+                String programPath = programResourcePath(program);
+                builder.addLink("program", programPath);
+                builder.addLink("memory", programPath + "/memory/" + currentAddress + "?length=16");
                 
                 // Check if this address is within a function
                 ghidra.program.model.listing.Function function = program.getFunctionManager().getFunctionContaining(
                     program.getAddressFactory().getAddress(currentAddress));
                 
                 if (function != null) {
-                    builder.addLink("function", "/functions/" + function.getEntryPoint().toString());
-                    builder.addLink("decompile", "/functions/" + function.getEntryPoint().toString() + "/decompile");
+                    builder.addLink("function", programPath + "/functions/" + function.getEntryPoint().toString());
+                    builder.addLink("decompile", programPath + "/functions/" + function.getEntryPoint().toString() + "/decompile");
                 }
             }
             
@@ -1633,7 +1851,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
                 return;
             }
             
-            Program program = getCurrentProgram();
+            Program program = getGuiProgram();
             if (program == null) {
                 sendErrorResponse(exchange, 400, "No program loaded", "NO_PROGRAM");
                 return;
@@ -1658,63 +1876,23 @@ public class ProgramEndpoints extends AbstractEndpoint {
             
             // Add HATEOAS links
             builder.addLink("self", "/function");
-            builder.addLink("program", "/program");
+            String programPath = programResourcePath(program);
+            builder.addLink("program", programPath);
             
             // Add links to function-specific resources
             if (functionInfo.containsKey("address")) {
                 String functionAddress = (String) functionInfo.get("address");
-                builder.addLink("function", "/functions/" + functionAddress);
-                builder.addLink("decompile", "/functions/" + functionAddress + "/decompile");
-                builder.addLink("disassembly", "/functions/" + functionAddress + "/disassembly");
-                builder.addLink("variables", "/functions/" + functionAddress + "/variables");
-                builder.addLink("xrefs", "/xrefs?to_addr=" + functionAddress);
+                builder.addLink("function", programPath + "/functions/" + functionAddress);
+                builder.addLink("decompile", programPath + "/functions/" + functionAddress + "/decompile");
+                builder.addLink("disassembly", programPath + "/functions/" + functionAddress + "/disassembly");
+                builder.addLink("variables", programPath + "/functions/" + functionAddress + "/variables");
+                builder.addLink("xrefs", programPath + "/xrefs?to_addr=" + functionAddress);
             }
             
             sendJsonResponse(exchange, builder.build(), 200);
         } catch (Exception e) {
             Msg.error(this, "Error handling current function endpoint", e);
             sendErrorResponse(exchange, 500, "Internal Server Error: " + e.getMessage(), "INTERNAL_ERROR");
-        }
-    }
-    
-    /**
-     * Handle request to run analysis on a program
-     */
-    private void handleRunAnalysis(HttpExchange exchange, Program program) throws IOException {
-        try {
-            // Parse request body
-            Map<String, String> params = parseJsonPostParams(exchange);
-            
-            // Configure and run analysis based on request parameters
-            boolean success = TransactionHelper.executeInTransaction(program, "Run analysis on " + program.getName(), () -> {
-                try {
-                    // In a real implementation, you would configure analyzers based on the request
-                    program.flushEvents();
-                    return true;
-                } catch (Exception e) {
-                    Msg.error(this, "Error during analysis transaction", e);
-                    return false;
-                }
-            });
-            
-            if (success) {
-                // Build success response
-                Map<String, Object> result = new HashMap<>();
-                result.put("program", program.getName());
-                result.put("analysis_triggered", true);
-                result.put("message", "Analysis initiated on program");
-                
-                ResponseBuilder builder = new ResponseBuilder(exchange, port)
-                    .success(true)
-                    .result(result);
-                
-                sendJsonResponse(exchange, builder.build(), 200);
-            } else {
-                sendErrorResponse(exchange, 500, "Failed to initiate analysis", "ANALYSIS_FAILED");
-            }
-        } catch (Exception e) {
-            Msg.error(this, "Error running analysis", e);
-            sendErrorResponse(exchange, 500, "Error running analysis: " + e.getMessage(), "ANALYSIS_ERROR");
         }
     }
     

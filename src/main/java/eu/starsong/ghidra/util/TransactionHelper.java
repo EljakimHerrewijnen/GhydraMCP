@@ -1,90 +1,87 @@
 package eu.starsong.ghidra.util;
 
 import ghidra.program.model.listing.Program;
-import ghidra.util.Msg;
+
 import javax.swing.SwingUtilities;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
-public class TransactionHelper {
+/** Database work runs on the request worker, never on the GUI thread. */
+public final class TransactionHelper {
+    private static final Map<Program, ReentrantLock> locks = new WeakHashMap<>();
+    private static final ThreadLocal<Map<Program, Boolean>> active =
+        ThreadLocal.withInitial(IdentityHashMap::new);
 
-    private static final long EDT_TIMEOUT_SECONDS = Long.getLong("ghidra.mcp.edt.timeout", 30);
-    private static final ExecutorService edtExecutor = Executors.newCachedThreadPool();
+    private TransactionHelper() {}
 
     @FunctionalInterface
     public interface GhidraSupplier<T> {
         T get() throws Exception;
     }
 
-    public static <T> T executeInTransaction(Program program, String transactionName, GhidraSupplier<T> operation)
-        throws TransactionException {
+    public static <T> T executeInTransaction(Program program, String name, GhidraSupplier<T> operation)
+            throws TransactionException {
+        return executeInTransaction(program, name, operation, ApiHttpServer.allowsGuiChanges());
+    }
 
-        if (program == null) {
-            throw new IllegalArgumentException("Program cannot be null for transaction");
+    static <T> T executeInTransaction(Program program, String name, GhidraSupplier<T> operation, boolean allowGui)
+            throws TransactionException {
+        if (program == null) throw new IllegalArgumentException("Program cannot be null for transaction");
+        if (SwingUtilities.isEventDispatchThread()) {
+            throw new TransactionException("API database operations must run off the Swing thread");
         }
-
-        AtomicReference<T> result = new AtomicReference<>();
-        AtomicReference<Exception> exception = new AtomicReference<>();
-
-        Runnable edtTask = () -> {
-            int txId = -1;
-            boolean success = false;
+        Map<Program, Boolean> running = active.get();
+        if (running.containsKey(program)) {
             try {
-                txId = program.startTransaction(transactionName);
-                if (txId < 0) {
-                    throw new TransactionException("Failed to start transaction: " + transactionName);
-                }
-                result.set(operation.get());
-                success = true;
+                return operation.get();
             } catch (Exception e) {
-                exception.set(e);
-                Msg.error(TransactionHelper.class, "Transaction failed: " + transactionName, e);
-            } finally {
-                if (txId >= 0) {
-                    // endTransaction returns true only when commit=true AND successfully committed.
-                    // When success=false we explicitly request rollback, so it always returns false
-                    // — that is expected and must NOT overwrite the original exception.
-                    boolean committed = program.endTransaction(txId, success);
-                    if (success && !committed) {
-                        // We tried to commit but the transaction was rolled back by Ghidra.
-                        Msg.error(TransactionHelper.class, "Failed to commit transaction: " + transactionName);
-                        if (exception.get() == null) {
-                            exception.set(new TransactionException("Failed to commit transaction: " + transactionName));
-                        }
-                    }
-                }
+                throw new TransactionException("Operation failed: " + e.getMessage(), e);
             }
-        };
-
+        }
+        ReentrantLock lock;
+        synchronized (locks) {
+            lock = locks.computeIfAbsent(program, p -> new ReentrantLock());
+        }
+        if (!lock.tryLock()) throw new TransactionException("PROGRAM_BUSY: another API mutation is running");
+        int tx = -1;
+        boolean commit = false;
+        Object consumer = new Object();
+        boolean retained = false;
         try {
-            Future<?> future = edtExecutor.submit(() -> {
-                try {
-                    SwingUtilities.invokeAndWait(edtTask);
-                } catch (Exception e) {
-                    exception.set(e);
-                }
-            });
-
-            future.get(EDT_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-        } catch (TimeoutException e) {
-            throw new TransactionException(
-                "EDT timeout after " + EDT_TIMEOUT_SECONDS + "s waiting for: " + transactionName);
-        } catch (Exception e) {
-            if (exception.get() != null) {
-                throw new TransactionException("Swing thread execution failed", exception.get());
+            if (program.isClosed()) throw new TransactionException("PROGRAM_CLOSED");
+            retained = program.addConsumer(consumer);
+            if (!retained) throw new TransactionException("PROGRAM_CLOSED");
+            if (!allowGui && ProgramAccess.isInGui(program)) {
+                throw new TransactionException("PROGRAM_IN_GUI: use a background program or explicitly pass allowGui=true in the request query");
             }
-            throw new TransactionException("Swing thread execution failed", e);
+            if (!program.isChangeable()) throw new TransactionException("NOT_WRITABLE");
+            if (program.isLocked() || program.getCurrentTransactionInfo() != null) {
+                throw new TransactionException("PROGRAM_BUSY: program has an active transaction or lock");
+            }
+            tx = program.startTransaction(name);
+            if (tx < 0) throw new TransactionException("Failed to start transaction: " + name);
+            running.put(program, true);
+            T result = operation.get();
+            commit = true;
+            return result;
+        } catch (TransactionException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new TransactionException("Operation failed: " + e.getMessage(), e);
+        } finally {
+            try {
+                if (tx >= 0 && !program.endTransaction(tx, commit) && commit) {
+                    throw new TransactionException("Transaction did not commit: " + name);
+                }
+            } finally {
+                running.remove(program);
+                if (running.isEmpty()) active.remove();
+                lock.unlock();
+                if (retained) program.release(consumer);
+            }
         }
-
-        if (exception.get() != null) {
-            String causeMsg = exception.get().getMessage();
-            throw new TransactionException("Operation failed: " + causeMsg, exception.get());
-        }
-        return result.get();
     }
 
     public static class TransactionException extends Exception {

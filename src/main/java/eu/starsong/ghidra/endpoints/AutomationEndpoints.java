@@ -72,6 +72,13 @@ public class AutomationEndpoints extends AbstractEndpoint {
         features.put("address_targeted_function_writes", true);
         features.put("run_batch", true);
         features.put("dossier", true);
+        features.put("save_program", true);
+        features.put("save_all_programs", true);
+        features.put("silent_program_open", true);
+        features.put("independent_api_program", true);
+        features.put("quiet_api_mutations", true);
+        features.put("gui_mutation_opt_in", true);
+        features.put("background_program_copy", true);
 
         List<String> batchOps = new ArrayList<>();
         batchOps.add("ensure_memory_block");
@@ -90,6 +97,8 @@ public class AutomationEndpoints extends AbstractEndpoint {
             .result(result);
         builder.addLink("self", "/capabilities");
         builder.addLink("run_batch", "/transactions/run-batch", "POST");
+        builder.addLink("save", "/program/save", "POST");
+        builder.addLink("saveall", "/programs/saveall", "POST");
 
         sendJsonResponse(exchange, builder.build(), 200);
     }

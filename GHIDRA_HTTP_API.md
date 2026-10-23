@@ -2,7 +2,45 @@
 
 ## Overview
 
-This API provides a Hypermedia-driven interface (HATEOAS) to interact with Ghidra's CodeBrowser, enabling AI-driven and automated reverse engineering workflows. It allows interaction with Ghidra projects, programs (binaries), functions, symbols, data, memory segments, cross-references, and analysis features. Each program open in Ghidra will have its own plugin instance, so all resources are specific to that program.
+This API provides a Hypermedia-driven interface (HATEOAS) to interact with Ghidra's CodeBrowser, enabling AI-driven and automated reverse engineering workflows. It allows interaction with Ghidra projects, programs (binaries), functions, symbols, data, memory segments, cross-references, and analysis features. Each CodeBrowser tool has its own plugin instance and port, with an independently selectable API working program.
+
+## GUI concurrency
+
+API-loaded background programs have their own consumers and stay outside the GUI program manager. This prevents Ghidra from capturing and restoring your cursor, selection, and focus when an API transaction rolls back. API background programs still appear in program/project listings and are included in `saveall`. Opening the same project file that is already open in a GUI shares that existing database; use `POST /programs/copy` to obtain an independent background copy of its saved state.
+
+Database mutations of a GUI-owned program return `409 PROGRAM_IN_GUI` by default. An explicit `?allowGui=true` query opts into modifying that GUI-owned database for that request; Ghidra may refresh views and restore navigation on rollback. MCP clients can opt in with `instances_use(port, allow_gui_changes=True)`; selecting the instance again without that argument restores the default. The CLI equivalent is the global `--allow-gui-changes` flag. Saves remain available for GUI-owned programs without this flag.
+
+| API area | Behavior after GUI audit |
+| --- | --- |
+| Functions, variables, data, data types, structures, memory, comments, batches | Database work runs on the HTTP worker. API mutations are serialized per program; active transactions and program locks are rejected. Nested batch operations share the outer transaction. |
+| Address colors | Writes the API program's persisted `LISTING_COLOR` map directly, without the GUI color service or GUI thread. |
+| Analysis and analysis status, including by-ID routes | Dedicated API jobs, with real queued/running/error status. `background=false` waits on the request worker. Analysis requires a program without GUI owners, including when GUI mutation opt-in is enabled; use a background copy for a GUI-open program. Analyzer exceptions are reported as job errors. |
+| Program creation, loading, copying, folder creation | Disk work runs on request workers. `activate=true` explicitly attaches and selects a GUI program; background loads do not attach. Copies require saved source changes. |
+| Program deletion | Disk deletion runs off Swing. Deleting a GUI-open program requires explicit `allowGui=true`; only its GUI close runs on Swing. Busy programs are rejected. |
+| Repository sync and check-in | Exclusive, current database checkouts only. Merge-required or non-exclusive cases return errors without entering Ghidra's merge UI. |
+| Metadata, listings, symbols, imports/exports, namespaces, classes, segments, xrefs, callgraphs, dataflow, decompilation/disassembly | Reads stay on request workers; no GUI navigation or selection commands. Decompiler program/cache switching is serialized. |
+| `/address`, `/function` | Read the GUI cursor state; do not select a program or move the cursor. |
+| Tool shutdown | Native decompiler cleanup runs off Swing and retains a program reference while needed. |
+
+The regression checks use real temporary Ghidra databases, a stub GUI service, HTTP requests, and a Swing event-thread heartbeat. They do not verify behavior in a live CodeBrowser or against a connected shared server.
+
+## Live backend updates
+
+The installed loader owns these controls independently of backend routing. They remain reachable while API work is paused. All controls require a loopback peer and reject requests with an `Origin` header. Mutating controls also require `X-GhydraMCP-Update-Token`, read from the private `tokenFile` reported by status. These responses use `success`, `result`, and `error`; they do not depend on the backend's HATEOAS builders.
+
+| Method and path | Request | Result |
+| --- | --- | --- |
+| `GET /plugin/status` | No body or token required | `loaderProtocol`, `apiVersion`, `ready`, `paused`, `ports`, `activeRequests`, `active`, `previous`, `job`, `tokenFile`, and optional `warning`. Artifacts contain `path`, `sha256`, `build`. |
+| `POST /plugin/update` | `{"path":"/absolute/backend.jar","sha256":"<64 hex characters>","waitSeconds":30}` | `202` with a job ID. Stages an immutable copy, validates the digest and loader/API protocol, prepares every instance, drains old work, switches every instance, and records the startup selection. |
+| `POST /plugin/rollback` | `{"waitSeconds":30}` | `202` with a job ID. Loads the previous artifact through a fresh classloader using the same checks. |
+
+`waitSeconds` is between 0 and 300 and bounds the drain phase. The latest job has `id`, `operation`, `state` (`queued`, `running`, `succeeded`, `failed`), `phase`, `started`, and terminal `finished` plus optional `error`. **A successful status request does not mean that the update succeeded**: inspect `result.job.state`. Submitting an artifact whose digest is already active finishes with phase `unchanged`. Optional `"force":true` reloads that artifact in a fresh generation and preserves the previous distinct rollback artifact. `active.generation` identifies each loaded generation independently of its digest. Only the latest job is retained in status.
+
+New backend requests receive `503 PLUGIN_UNAVAILABLE` and `Retry-After: 1` while draining. Existing requests are allowed to finish. Background analysis also participates in the drain. If the deadline expires, the job fails with an `UPDATE_BUSY` message and the old backend resumes. Preparation and compatibility failures leave the old backend and startup selection intact. Invalid control requests return `400`, missing/invalid tokens return `403 UPDATE_AUTH_REQUIRED`, overlapping updates return `409 UPDATE_IN_PROGRESS`, and oversized control bodies return `413`.
+
+Updates cover every plugin instance in this JVM. Listeners, program consumers, selections, unsaved database state, and GUI navigation remain in place. Rollback does not roll back database edits. Artifacts and startup selection are under `<Ghidra user settings>/GhydraMCP/updates`; a corrupt or incompatible persisted selection falls back to the bundled backend and reports a warning. Compatibility checks cover loader and HTTP API versions; build against the Ghidra and Java APIs available in the running process.
+
+The extension contains `lib/GhydraMCP.jar` (permanent loader) and `backend/GhydraMCP-backend.jar` (reloadable implementation). Supply only a backend JAR for updates. Loader installation and loader changes require a Ghidra restart. Python bridge updates require an MCP client reconnect.
 
 ## General Concepts
 
@@ -264,10 +302,10 @@ These endpoints expose version-control synchronization against a shared Ghidra S
     - `comment` (optional): Check-in comment. Default: `Synced via GhydraMCP`.
     - `auto_add` (optional, default `true`): If the file is not yet versioned on the server, add it first.
     - `keep_checked_out` (optional, default `false`): Keep checkout after check-in.
-    - `exclusive_checkout` (optional, default `false`): Request exclusive checkout before check-in.
+    - `exclusive_checkout` (optional, default `true`): Request exclusive checkout before silent check-in.
     - `force` (optional, default `false`): Continue if checkout cannot be immediately acquired.
     - `fail_if_modified` (optional, default `false`): Fail if local uncommitted changes are detected.
-    - `allow_merge` (optional, default `true`): Merge-policy hint for clients/workflows.
+    - `allow_merge` (optional, default `false`): Compatibility hint; the API always rejects interactive merge workflows.
   - Behavior:
     - If file is unversioned and `auto_add=true`, the plugin adds it to version control first.
     - Then the plugin ensures checkout and performs check-in with the provided comment.
@@ -291,10 +329,10 @@ These endpoints expose version-control synchronization against a shared Ghidra S
     - `comment` (optional): Check-in comment.
     - `auto_add` (optional, default `true`): Add if not yet versioned.
     - `keep_checked_out` (optional, default `false`).
-    - `exclusive_checkout` (optional, default `false`).
+    - `exclusive_checkout` (optional, default `true`).
     - `force` (optional, default `false`).
     - `fail_if_modified` (optional, default `false`).
-    - `allow_merge` (optional, default `true`).
+    - `allow_merge` (optional, default `false`; interactive merges remain disabled).
   - Behavior:
     - Resolves the current program's backing `DomainFile`.
     - If file is unversioned and `auto_add=true`, adds to version control first.
@@ -394,6 +432,9 @@ Operation/Audit metadata for server operations:
   - `timestamp`: server-side epoch milliseconds
 
 Common failure cases for server sync endpoints:
+- `409 EXCLUSIVE_CHECKOUT_REQUIRED`: obtain an exclusive checkout before silent check-in. Sync requests one by default; an existing non-exclusive checkout must be resolved outside this API.
+- `409 MERGE_REQUIRED`: resolve repository changes in Ghidra before retrying.
+- `409 PROGRAM_IN_GUI`: the checked-in program is attached to a GUI; close it or explicitly opt into GUI changes.
 - `400 NO_PROGRAM_LOADED`: `sync-current` called when no program is active.
 - `404 FILE_NOT_FOUND`: explicit `path` not found for `sync`.
 - `503 NO_PROJECT_OPEN`: no project open in the tool.
@@ -401,7 +442,17 @@ Common failure cases for server sync endpoints:
 
 ### 2. Program
 
-Represents the current binary loaded in Ghidra.
+Represents the API's working program. Before an API program is selected, this follows the active GUI tab. Opening a program through the API pins the API target independently of the GUI, so changing GUI tabs does not redirect later API reads or writes. Selection is shared by clients using the same instance/port. A closed target returns a no-program error until another target is selected.
+
+- **`POST /project/open`**: Silently load a project program and select it for API work in the existing instance. Body: `{ "path": "/sample.exe", "activate": false }`. `activate` defaults to `false`; set it to `true` to select the GUI tab as well. No new CodeBrowser or instance is created. Automatic checkout, database upgrades, and recovery are disabled; loading failures are returned through the API. The initial analysis prompt is suppressed without marking the program analyzed. Run analysis explicitly through `POST /analysis/run`.
+- **`POST /program`**: Select an already open API program with `{ "programId": "MyProject:/sample.exe" }`. Use `{ "programId": "current" }` to resume following the active GUI tab. This operation leaves the GUI selection unchanged.
+- **`POST /program/save`**: Save the API working program to its existing project file. No body is required.
+- **`POST /programs/{encoded_program_id}/save`**: Save a specific open program, e.g. `/programs/MyProject%3A%2Fnested%2Fsample.exe/save`. Percent-encode the entire program ID, including slashes.
+- **`POST /programs/saveall`**: Save all open programs in this instance, including background API programs. Closed project files are already persisted and are not opened by this operation. Returns `{ "saved": 2, "unchanged": 1, "failed": 0, "programs": [...] }`. Each program has a `status` of `saved`, `unchanged`, or `failed`, with error details for failures. A partial failure returns HTTP `207`, `success: false`, and all individual results; other programs are still saved.
+
+Saving uses the database directly without GUI dialogs or version-control checkins. Active transactions return `409 PROGRAM_BUSY`; unsaved read-only programs return `403 NOT_WRITABLE`. These operations never force or terminate transactions or open a Save As dialog. A clean program returns `status: unchanged` and `saved: false`. New edits made after a save may leave the program changed again.
+
+`analysisComplete` reflects Ghidra's stored analyzed flag; query `GET /analysis/status` for whether analysis is currently running. The cursor endpoints `/address` and `/function` continue to describe the GUI's active program.
 
 - **`GET /program`**: Get metadata for the current program (e.g., name, architecture, memory layout, analysis status).
   ```json
@@ -430,17 +481,18 @@ Represents the current binary loaded in Ghidra.
   ```
 
 - **`GET /programs`**: List the program files in the current project (paginated).
-- **`POST /programs`**: Create a new, **empty** program in the project and (by default) open it as the current program. Useful for building up a synthetic memory map with `POST /memory/blocks` + memory writes, without importing a binary file. Request body:
+- **`POST /programs`**: Create a new, **empty** program in the project and (by default) open it for API work in the background. Useful for building up a synthetic memory map with `POST /memory/blocks` + memory writes, without importing a binary file. Request body:
   ```json
   {
     "name": "rom_fwbl1",          // required — program/file name
     "languageId": "AARCH64:LE:64:v8A", // optional — default "AARCH64:LE:64:v8A"
     "folder": "/G980FXXS2ATD5",    // optional — default "/"; created if missing
     "compilerSpecId": "default",   // optional — default = language default
-    "open": true                    // optional — open + make current (default true)
+    "open": true,                   // optional — load + select API target (default true)
+    "activate": false               // optional — also select GUI tab (default false)
   }
   ```
-  Returns `201 Created` with `{ programId, name, path, languageId, compilerSpecId, open }`. Errors: `400 MISSING_PARAMETER` (no name), `400 UNKNOWN_LANGUAGE`, `409 ALREADY_EXISTS`, `503 NO_PROJECT_OPEN`.
+  Returns `201 Created` with `{ programId, name, path, languageId, compilerSpecId, open, activated }`. Errors: `400 MISSING_PARAMETER` (no name), `400 UNKNOWN_LANGUAGE`, `409 ALREADY_EXISTS`, `503 NO_PROJECT_OPEN`. `POST /programs/copy` also accepts `activate: false` when `open: true` is requested.
 
 - **`POST /folders`**: Create a folder in the current project, creating any missing parents. Request body `{ "path": "/G980FXXS2ATD5" }`. Returns `201 Created` with `{ path, name }`.
 
@@ -1500,37 +1552,27 @@ Provides information about references to/from addresses.
 
 Provides access to Ghidra's analysis results.
 
-- **`GET /analysis`**: Get information about the analysis status and available analyzers.
+- **`GET /analysis`** or **`GET /analysis/status`**: Get actual analysis job status. A stored analyzed flag is separate from a running job; failures include an `error` string in the result.
   ```json
-  // Example Response
-  "result": {
-    "program": "mybinary.exe",
-    "analysis_enabled": true,
-    "available_analyzers": [
-      "Function Start Analyzer",
-      "Basic Block Model Analyzer",
-      "Reference Analyzer",
-      "Call Convention Analyzer",
-      "Data Reference Analyzer",
-      "Decompiler Parameter ID",
-      "Stack Analyzer"
-    ]
-  },
-  "_links": {
-    "self": { "href": "/analysis" },
-    "program": { "href": "/program" },
-    "analyze": { "href": "/analysis", "method": "POST" },
-    "callgraph": { "href": "/analysis/callgraph" }
+  {
+    "result": {
+      "programName": "mybinary.exe",
+      "isAnalyzing": false,
+      "analysisComplete": true
+    }
   }
   ```
 
-- **`POST /analysis`**: Trigger a full or partial re-analysis of the program.
+- **`POST /analysis`** or **`POST /analysis/run`**: Start analysis with the program's stored analyzer configuration. Body `{ "background": true }` returns after scheduling; `{ "background": false }` waits on the request worker. Analysis of a GUI-owned program returns `409 PROGRAM_IN_GUI`; use a background copy. Per-request analyzer configuration is not implemented. The by-ID `/programs/{encoded_id}/analysis`, `/analysis/run`, and `/analysis/status` resources use the same execution and status path.
   ```json
-  // Example Response
-  "result": {
-    "program": "mybinary.exe",
-    "analysis_triggered": true,
-    "message": "Analysis initiated on program"
+  {
+    "result": {
+      "started": true,
+      "background": true,
+      "programName": "mybinary.exe",
+      "isAnalyzing": true,
+      "analysisComplete": false
+    }
   }
   ```
 

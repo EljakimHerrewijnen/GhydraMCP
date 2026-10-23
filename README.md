@@ -106,9 +106,10 @@ GhydraMCP version 2.2.0 provides a comprehensive set of reverse engineering capa
 - **Project Management**:
   - Get current project information (name, location, file counts)
   - List all files in a project with filtering
-  - Open project files in new CodeBrowser windows
+  - Silently load project programs for API work while keeping the GUI selection independent
+  - Save one or all open programs without dialogs
   - Navigate project folder hierarchy
-  - Automatic instance registration when opening new programs
+  - API program selection independent of GUI tabs
 
 ## Program Navigation and Discovery
 
@@ -138,8 +139,7 @@ First, download the latest [release](https://github.com/starsong-consulting/Ghyd
 
 > **Note:** By default, the first CodeBrowser opened in Ghidra gets port 8192, the second gets 8193, and so on. You can check which ports are being used by looking at the Console in the Ghidra main (project) window - click the computer icon in the bottom right to "Open Console". Look for log entries like:
 > ```
-> (HydraMCPPlugin) Plugin loaded on port 8193
-> (HydraMCPPlugin) HydraMCP HTTP server started on port 8193
+> (GhydraMCPPlugin) GhydraMCP loader listening on port 8193
 > ```
 >
 > GhydraMCP now includes auto-discovery of running Ghidra instances, so manually registering each instance is typically not necessary. The MCP bridge will automatically discover and register instances on startup and periodically check for new ones.
@@ -147,6 +147,37 @@ First, download the latest [release](https://github.com/starsong-consulting/Ghyd
 Video Installation Guide:
 
 https://github.com/user-attachments/assets/75f0c176-6da1-48dc-ad96-c182eb4648c3
+
+## Updating without restarting Ghidra
+
+Install this loader version and restart Ghidra once. Also reconnect your MCP client to the updated `bridge_mcp_hydra.py` so its three new tools are registered. Subsequent compatible Java backend updates keep Ghidra, its HTTP ports, and the MCP connection running:
+
+```python
+plugin_update_status(port=8192)
+plugin_update(path="/absolute/path/to/GhydraMCP-backend.jar", port=8192)
+plugin_update_status(port=8192)  # Poll result.job.state until succeeded or failed
+plugin_rollback(port=8192)       # Reload the previous backend if needed; poll again
+```
+
+Use the standalone backend JAR from a release, the `GhydraMCP-backend.jar` in the complete archive, or `target/GhydraMCP-backend.jar` after `mvn package`. The bridge computes SHA-256 unless you supply `sha256`. Extension ZIPs and loader JARs are rejected by the updater.
+
+The active SHA-256 is normally a no-op. To reinstall the same backend through a fresh classloader, pass `force=True` (or `--force` with the shell helper). Status exposes a new `active.generation` identifier, and the previous distinct rollback artifact is preserved.
+
+An update covers **all GhydraMCP instances in the selected Ghidra JVM**. It prepares a fresh classloader, briefly pauses new API requests, and waits for active requests and API analysis jobs to finish. The default drain deadline is 30 seconds (`wait_seconds=0..300`). A busy timeout or preparation failure keeps the existing backend. Normal API routes return `503` with `Retry-After: 1` during the pause; update status remains available. Do not automatically retry database mutations.
+
+Program ownership and API selections remain in the loader. Updates preserve open background programs, unsaved changes, and undo state, without selecting GUI programs or opening dialogs. Rollback changes code; it does not undo program edits. The active and previous artifacts are retained under `<Ghidra user settings>/GhydraMCP/updates`, and the active selection survives restarting Ghidra. A rejected startup artifact falls back to the bundled backend, with details in `plugin_update_status().result.warning`.
+
+Update controls require a loopback client and a private local token. The bridge automatically reads the `update.token` path reported by the loader when it is under your home directory; it checks the file's ownership and permissions. For another settings location, set `GHYDRAMCP_UPDATE_TOKEN_FILE` in the bridge environment. `GHYDRAMCP_UPDATE_TOKEN` can supply the token directly. Tokens are never included in status responses.
+
+The local shell helper uses the same controls and waits for completion:
+
+```bash
+./reload_plugin.sh --status
+./reload_plugin.sh target/GhydraMCP-backend.jar --port 8192
+./reload_plugin.sh --rollback --port 8192
+```
+
+The helper prefers `.venv/bin/python`; set `GHYDRAMCP_PYTHON` to choose another interpreter with the bridge dependencies installed. Loader changes require reinstalling the extension and restarting Ghidra. Changes to the Python bridge or its MCP tool definitions still require reconnecting the MCP client.
 
 ## CLI Tool
 
@@ -184,18 +215,18 @@ GhydraMCP works with any MCP-compatible client using **stdio transport**. It has
 
 See the [Client Setup](#client-setup) section below for detailed configuration instructions for each client.
 
-## API Reference (Updated for v2.2.0)
+## API Reference (Updated for v2.3.0)
 
 ### Available Tools
 
-GhydraMCP v2.2.0 organizes tools into logical namespaces for better discoverability and organization:
+GhydraMCP v2.3.0 organizes tools into logical namespaces for better discoverability and organization:
 
 **Instance Management** (`instances_*`):
 - `instances_list`: List active Ghidra instances (auto-discovers on default host) - **use this first**
 - `instances_discover`: Discover instances on a specific host (params: host [optional]) - **only use for non-default hosts**
 - `instances_register`: Register new instance (params: port, url [optional])
 - `instances_unregister`: Remove instance (params: port)
-- `instances_use`: Set current working instance (params: port)
+- `instances_use`: Set current working instance (params: port, allow_gui_changes [optional, default false])
 - `instances_current`: Get current working instance info
 
 **Function Analysis** (`functions_*`):
@@ -259,7 +290,20 @@ HTTP compatibility aliases are also available for integrators that need body-bas
 **Project Management** (`project_*`):
 - `project_info`: Get current project information (params: port [optional])
 - `project_list_files`: List files in project (params: folder, recursive, offset, limit, port [optional])
-- `project_open_file`: Open project file in CodeBrowser (params: path, port [optional])
+- `project_open_file`: Silently load and select an API program in the existing instance (params: path, port [optional], activate [optional, default false])
+
+**Program Selection and Saving** (`programs_*`):
+- `programs_current`: Inspect the API working program (params: port [optional])
+- `programs_copy`: Copy saved state to a new background program and select it for API work (params: source_program_id, name, folder [optional], port [optional])
+- `programs_use`: Select an open API program without changing the GUI tab; `program_id="current"` resumes following the GUI (params: program_id, port [optional])
+- `programs_save`: Save the API working program or a specific open program (params: program_id [optional, default "current"], port [optional])
+- `programs_saveall`: Save every open program in the selected instance, including background programs, with per-program failure details (params: port [optional])
+
+API-opened programs remain selected for subsequent API operations even while you browse another GUI tab. Selection is shared within an instance/port. Initial analysis prompts are suppressed; analysis remains explicit. Set `activate=true` when opening if you also want the GUI to select the program. Saves write to existing project files; they do not check changes into a shared repository.
+
+Background programs stay outside the GUI program manager, and edits/batches run off the GUI thread. If the source is already open in the GUI, use `programs_copy` for isolated background work. GUI-owned database edits return `PROGRAM_IN_GUI` unless explicitly enabled with `instances_use(port, allow_gui_changes=True)` or the CLI's `--allow-gui-changes`. Analysis always requires a background program. Repository sync now requests exclusive checkout and returns merge errors instead of opening an interactive merge UI. See the [GUI audit and behavior table](GHIDRA_HTTP_API.md#gui-concurrency).
+
+CLI equivalents: `ghydra save`, `ghydra save --program-id 'MyProject:/sample.exe'`, and `ghydra saveall` (also available under `ghydra project`). Use `ghydra project open-file --path /sample.exe` for quiet loading, or add `--activate` to select the GUI tab. See [the HTTP API](GHIDRA_HTTP_API.md#2-program) for endpoint details.
 
 **Example Usage**:
 ```python
@@ -571,15 +615,9 @@ Found these binaries in the project:
 Let me open sample2.exe for comparison.
 
 [Uses project_open_file with path "/malware_samples/sample2.exe"]
-Opened sample2.exe in a new CodeBrowser window.
+Selected sample2.exe for API work in the existing instance; the GUI tab is unchanged.
 
-[Uses instances_discover]
-Found new instance on port 8193 analyzing sample2.exe.
-
-[Uses instances_use with port 8193]
-Switched to the new instance.
-
-[Uses functions_list on port 8193]
+[Uses functions_list]
 sample2.exe has a similar structure with 342 functions. Let me compare the main functions...
 ```
 
@@ -724,7 +762,8 @@ Build both the Ghidra plugin zip and the complete release zip:
 This creates:
 - `target/GhydraMCP-[label].zip` - The Ghidra plugin only
 - `target/GhydraMCP-Complete-[label].zip` - Complete package with plugin and bridge script
-- `target/GhydraMCP-[label]-SHA256SUMS.txt` - SHA-256 checksums for both zip files
+- `target/GhydraMCP-backend-[label].jar` - Standalone artifact for live updates
+- `target/GhydraMCP-[label]-SHA256SUMS.txt` - SHA-256 checksums for the archives and backend
 
 By default, the label is `<git-sha>-<utc-timestamp>`. To build release-grade artifacts with a predictable filename, pass the release tag explicitly:
 
@@ -738,6 +777,8 @@ If you only need the raw Maven package step, it still works and uses the same fi
 mvn clean package -Drelease.label=v2.2.0
 ```
 
+Set `GHIDRA_HOME` when compiling against your installed Ghidra. The release script reads its version for the extension metadata. With raw Maven, supply `-Dghidra.version=12.0.4` (or your installed version) to generate matching extension metadata.
+
 ## Build on GitHub
 
 GitHub Actions now supports both automated and manual release packaging:
@@ -747,5 +788,6 @@ GitHub Actions now supports both automated and manual release packaging:
 
 The Ghidra plugin includes these files required for Ghidra to recognize the extension:
 - lib/GhydraMCP.jar
+- backend/GhydraMCP-backend.jar (kept outside `lib` to allow replacement)
 - extension.properties
 - Module.manifest

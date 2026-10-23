@@ -49,7 +49,8 @@ cd GhydraMCP
 This creates:
 - `target/GhydraMCP-[label].zip` - The Ghidra plugin only
 - `target/GhydraMCP-Complete-[label].zip` - Complete package with plugin and bridge script
-- `target/GhydraMCP-[label]-SHA256SUMS.txt` - SHA-256 checksums for both zip files
+- `target/GhydraMCP-backend-[label].jar` - Backend artifact for live updates
+- `target/GhydraMCP-[label]-SHA256SUMS.txt` - SHA-256 checksums for archives and backend
 
 For a release build with stable GitHub-ready filenames, pass the release tag explicitly:
 
@@ -65,6 +66,12 @@ For a release build with stable GitHub-ready filenames, pass the release tag exp
 4. Select the `GhydraMCP-vX.Y.Z.zip` file
 5. Restart Ghidra
 6. Enable the plugin in `File` -> `Configure` -> `Developer`
+
+After installing the loader once, use `./reload_plugin.sh target/GhydraMCP-backend.jar` or the MCP `plugin_update` tool for backend-only iterations. Run `mvn package` first to create a new artifact. Keep the backend outside the extension's `lib` directory; Ghidra must not load those classes permanently. The complete archive also contains a standalone backend JAR.
+
+The public `reload.Backend`, `BackendContext`, and `ProgramState` types form the loader boundary. Backend implementation types must never be stored in permanent loader state. Register routes without starting sockets or tasks; expose outstanding background work through `Backend.isIdle()`, release per-instance resources in `close()`, and shut down generation-wide workers in `retireGeneration()`. Every published request runs through a generation lease; update controls are served by the permanent listener. The coordinator serializes updates and tool lifecycle operations off Swing.
+
+Incompatible changes to this boundary require incrementing `BackendStore.PROTOCOL` and the matching `Ghydra-Loader-Protocol` Maven manifest entry, then reinstalling/restarting the loader. Changes to the HTTP API version likewise require matching `BackendStore.API_VERSION`, `ApiConstants.API_VERSION`, the backend manifest, and bridge compatibility. Backend JARs may contain implementation classes under `eu.starsong.ghidra` but cannot include loader classes or replace Ghidra classes. New Python MCP tool definitions require reconnecting the MCP client. See [TESTING.md](TESTING.md) for isolated reload checks and the live GUI test procedure.
 
 ### Python Bridge Setup
 

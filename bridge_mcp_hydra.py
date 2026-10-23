@@ -9,8 +9,13 @@
 # GhydraMCP Bridge for Ghidra HATEOAS API - Optimized for MCP integration
 # Provides namespaced tools for interacting with Ghidra's reverse engineering capabilities
 import functools
+import hashlib
+import ipaddress
 import os
+from pathlib import Path
+import re
 import signal
+import stat
 import sys
 import threading
 import time
@@ -33,7 +38,7 @@ DEFAULT_GHIDRA_HOST = "localhost"
 QUICK_DISCOVERY_RANGE = range(DEFAULT_GHIDRA_PORT, DEFAULT_GHIDRA_PORT+10)
 FULL_DISCOVERY_RANGE = range(DEFAULT_GHIDRA_PORT, DEFAULT_GHIDRA_PORT+20)
 
-BRIDGE_VERSION = "v2.2.0"
+BRIDGE_VERSION = "v2.3.0"
 REQUIRED_API_VERSION = 2020
 
 DEFAULT_TIMEOUT = int(os.environ.get("GHIDRA_TIMEOUT", "10"))
@@ -46,10 +51,16 @@ GhydraMCP allows interacting with multiple Ghidra SRE instances. Ghidra SRE is a
 First, run `instances_list()` to see all available Ghidra instances (automatically discovers instances on the default host).
 Then use `instances_use(port)` to set your working instance.
 
+Use project_open_file to load and pin a background API target. Database edits to
+programs already attached to a GUI return PROGRAM_IN_GUI by default. Use
+programs_copy to work on an independent background copy. Only enable
+instances_use(port, allow_gui_changes=True) when GUI changes are explicitly wanted.
+
 Note: Use `instances_discover(host)` only if you need to scan a different host.
 
 The API is organized into namespaces for different types of operations:
 - instances_* : For managing Ghidra instances
+- programs_* : Select API programs and save changes without changing GUI tabs
 - functions_* : For working with functions
 - data_* : For working with data items
 - structs_* : For creating and managing struct data types
@@ -64,6 +75,10 @@ The API is organized into namespaces for different types of operations:
 - datatypes_* : For data type management
 - get_capabilities : Discover supported sync and automation features
 - run_batch : Execute supported mutations inside one Ghidra transaction
+- plugin_update_status, plugin_update, plugin_rollback : Update all API backends
+  in this Ghidra JVM without restarting Ghidra. Updates are asynchronous; poll
+  plugin_update_status until the job succeeds or fails. Requests can return 503
+  during the handover. Never automatically retry a database mutation.
 """
 
 mcp = FastMCP("GhydraMCP", instructions=instructions)
@@ -131,6 +146,10 @@ def _make_request(method: str, port: int, endpoint: str, params: dict = None,
 
     is_state_changing = method.upper() in ["POST", "PUT", "PATCH", "DELETE"]
     if is_state_changing:
+        with instances_lock:
+            allow_gui = active_instances.get(port, {}).get("allow_gui_changes", False)
+        if allow_gui:
+            params = {**(params or {}), "allowGui": "true"}
         check_headers = json_data.get("headers", {}) if isinstance(
             json_data, dict) else (headers or {})
         if not validate_origin(check_headers):
@@ -903,6 +922,12 @@ def format_simple_result(response: dict, success_msg: str = "Done", **kwargs) ->
     return success_msg
 
 
+def format_save_result(response: dict, **kwargs) -> str:
+    """Keep per-program failures visible, including partial saveall results."""
+    import json
+    return json.dumps(response, indent=2)
+
+
 def format_classes_list(response: dict, offset: int = 0, limit: int = 100, **kwargs) -> str:
     """Format classes list as text"""
     items = response.get("result", [])
@@ -1069,6 +1094,12 @@ def format_datatypes_list(response: dict, offset: int = 0, limit: int = 100, **k
 # ================= Formatter Registry & Decorator =================
 
 FORMATTERS = {
+    "programs_save": format_save_result,
+    "programs_saveall": format_save_result,
+    "programs_current": format_save_result,
+    "programs_copy": format_save_result,
+    "analysis_run": format_save_result,
+    "analysis_status": format_save_result,
     "functions_list": format_functions_list,
     "functions_get": format_function_info,
     "functions_decompile": format_decompile,
@@ -1103,7 +1134,7 @@ FORMATTERS = {
 }
 
 
-FORMAT_FAILED_RESPONSES = {"run_batch"}
+FORMAT_FAILED_RESPONSES = {"run_batch", "programs_save", "programs_saveall"}
 
 
 def text_output(func):
@@ -2132,11 +2163,13 @@ def instances_unregister(port: int) -> str:
 
 @mcp.tool()
 @text_output
-def instances_use(port: int) -> str:
+def instances_use(port: int, allow_gui_changes: bool = False) -> str:
     """Set the current working Ghidra instance
 
     Args:
         port: Port number of the instance to use
+        allow_gui_changes: Explicitly allow edits to GUI-owned programs (default: False).
+            Such edits can refresh views or restore navigation on rollback.
 
     Returns:
         str: Confirmation message or error
@@ -2156,9 +2189,10 @@ def instances_use(port: int) -> str:
     # Return information about the selected instance
     with instances_lock:
         info = active_instances[port]
+        info["allow_gui_changes"] = allow_gui_changes
         program = info.get("file", "unknown program")
         project = info.get("project", "unknown project")
-        return f"Now using Ghidra instance on port {port} with {program} in project {project}"
+        return f"Now using Ghidra instance on port {port} with {program} in project {project}; GUI edits {'enabled' if allow_gui_changes else 'disabled'}"
 
 @mcp.tool()
 @text_output
@@ -3928,23 +3962,6 @@ def structs_delete(name: str, port: int = None) -> dict:
 # Analysis tools
 @mcp.tool()
 @text_output
-def analysis_run(port: int = None, analysis_options: dict = None) -> dict:
-    """Run analysis on the current program
-
-    Args:
-        analysis_options: Dictionary of analysis options to enable/disable
-                         (e.g. {"functionRecovery": True, "dataRefs": False})
-        port: Specific Ghidra instance port (optional)
-
-    Returns:
-        dict: Analysis operation result with status
-    """
-    port = _get_instance_port(port)
-    response = safe_post(port, "analysis", analysis_options or {})
-    return simplify_response(response)
-
-@mcp.tool()
-@text_output
 def analysis_get_callgraph(name: str = None, address: str = None, max_depth: int = 3, port: int = None) -> dict:
     """Get function call graph visualization data
 
@@ -4169,24 +4186,82 @@ def project_list_files(folder: str = "/", recursive: bool = True,
 
 @mcp.tool()
 @text_output
-def project_open_file(path: str, port: int = None) -> dict:
-    """Open a file from the project in CodeBrowser
+def project_open_file(path: str, port: int = None, activate: bool = False) -> dict:
+    """Open and select a program for API work in the existing instance.
 
-    This will open the file in a new CodeBrowser window, creating a new instance.
-    Use instances_discover after opening to find the new instance port.
+    Loading is silent and leaves the GUI tab and cursor alone by default.
+    Later program operations keep using this target even if the user changes tabs.
 
     Args:
         path: Path to the file in the project (e.g., "/malware.exe")
         port: Specific Ghidra instance port (optional)
+        activate: Also select the program in the GUI (default: False)
 
     Returns:
-        dict: Result of the open operation with instructions to discover new instance
+        dict: Result of the open operation
     """
     port = _get_instance_port(port)
 
-    data = {"path": path}
+    data = {"path": path, "activate": activate}
     response = safe_post(port, "project/open", data)
     return simplify_response(response)
+
+
+@mcp.tool()
+@text_output
+def programs_current(port: int = None) -> dict:
+    """Get the API working program, which may differ from the active GUI tab."""
+    return simplify_response(safe_get(_get_instance_port(port), "program"))
+
+
+@mcp.tool()
+@text_output
+def programs_use(program_id: str, port: int = None) -> dict:
+    """Select an open API program by Project:/path ID without changing the GUI.
+
+    Use program_id='current' to resume following the active GUI tab.
+    To load a closed program, use project_open_file instead.
+    """
+    return simplify_response(safe_post(_get_instance_port(port), "program", {"programId": program_id}))
+
+
+@mcp.tool()
+@text_output
+def programs_copy(source_program_id: str, name: str, folder: str = "/",
+                  port: int = None) -> dict:
+    """Copy a saved project program and select the copy for background API work.
+
+    Preserves saved analysis, labels, comments, and types. Unsaved source edits
+    must be saved first. A new destination name is required; existing files are
+    never overwritten. The source program and GUI selection remain unchanged.
+    """
+    return simplify_response(safe_post(_get_instance_port(port), "programs/copy", {
+        "sourceProgramId": source_program_id, "name": name, "folder": folder,
+        "open": True, "activate": False,
+    }))
+
+
+@mcp.tool()
+@text_output
+def programs_save(program_id: str = "current", port: int = None) -> dict:
+    """Save the API working program or an open program by Project:/path ID.
+
+    Saves to its existing project file without dialogs or a version-control checkin.
+    Active transactions and read-only changes are reported as errors.
+    """
+    endpoint = "program/save" if program_id == "current" else f"programs/{quote(program_id, safe='')}/save"
+    return simplify_response(safe_post(_get_instance_port(port), endpoint, {}))
+
+
+@mcp.tool()
+@text_output
+def programs_saveall(port: int = None) -> dict:
+    """Save all open programs in this instance, including background API programs.
+
+    Returns saved, unchanged, and failed counts plus per-program results.
+    Continues saving other programs after a failure; never forces a transaction.
+    """
+    return simplify_response(safe_post(_get_instance_port(port), "programs/saveall", {}))
 
 
 @mcp.tool()
@@ -4211,10 +4286,10 @@ def server_sync_file(path: str,
                      comment: str = "Synced via GhydraMCP",
                      auto_add: bool = True,
                      keep_checked_out: bool = False,
-                     exclusive_checkout: bool = False,
+                     exclusive_checkout: bool = True,
                      force: bool = False,
                      fail_if_modified: bool = False,
-                     allow_merge: bool = True,
+                     allow_merge: bool = False,
                      port: int = None) -> dict:
     """Sync a project file to remote Ghidra Server version control.
 
@@ -4226,10 +4301,10 @@ def server_sync_file(path: str,
         comment: Check-in comment
         auto_add: Add unversioned file to server automatically (default: True)
         keep_checked_out: Keep checkout after sync (default: False)
-        exclusive_checkout: Request exclusive checkout (default: False)
+        exclusive_checkout: Request exclusive checkout for silent checkin (default: True)
         force: Continue when checkout is not immediately available (default: False)
         fail_if_modified: Fail pre-check if local changes are detected (default: False)
-        allow_merge: Hint to allow merge workflows (default: True)
+        allow_merge: Compatibility hint; interactive merges are always rejected (default: False)
         port: Specific Ghidra instance port (optional)
 
     Returns:
@@ -4265,10 +4340,10 @@ def server_sync_file(path: str,
 def server_sync_current(comment: str = "Synced via GhydraMCP",
                         auto_add: bool = True,
                         keep_checked_out: bool = False,
-                        exclusive_checkout: bool = False,
+                        exclusive_checkout: bool = True,
                         force: bool = False,
                         fail_if_modified: bool = False,
-                        allow_merge: bool = True,
+                        allow_merge: bool = False,
                         port: int = None) -> dict:
     """Sync the current program's DomainFile to remote Ghidra Server version control.
 
@@ -4279,10 +4354,10 @@ def server_sync_current(comment: str = "Synced via GhydraMCP",
         comment: Check-in comment
         auto_add: Add unversioned file to server automatically (default: True)
         keep_checked_out: Keep checkout after sync (default: False)
-        exclusive_checkout: Request exclusive checkout (default: False)
+        exclusive_checkout: Request exclusive checkout for silent checkin (default: True)
         force: Continue when checkout is not immediately available (default: False)
         fail_if_modified: Fail pre-check if local changes are detected (default: False)
-        allow_merge: Hint to allow merge workflows (default: True)
+        allow_merge: Compatibility hint; interactive merges are always rejected (default: False)
         port: Specific Ghidra instance port (optional)
 
     Returns:
@@ -4336,10 +4411,10 @@ def server_sync_files(paths: list,
                       comment: str = "Synced via GhydraMCP",
                       auto_add: bool = True,
                       keep_checked_out: bool = False,
-                      exclusive_checkout: bool = False,
+                      exclusive_checkout: bool = True,
                       force: bool = False,
                       fail_if_modified: bool = False,
-                      allow_merge: bool = True,
+                      allow_merge: bool = False,
                       continue_on_error: bool = True,
                       port: int = None) -> dict:
     """Bulk sync multiple project files to remote Ghidra Server version control.
@@ -4531,16 +4606,20 @@ def analysis_status(port: int = None) -> dict:
 
 @mcp.tool()
 @text_output
-def analysis_run(background: bool = True, port: int = None) -> dict:
+def analysis_run(background: bool = True, port: int = None, analysis_options: dict = None) -> dict:
     """Trigger auto-analysis on the current program
 
     Args:
         background: Run analysis in background (default: True)
         port: Specific Ghidra instance port (optional)
+        analysis_options: Deprecated compatibility input; nonempty options are rejected
 
     Returns:
         dict: Result of starting analysis
     """
+    if analysis_options:
+        return {"success": False, "error": {"code": "UNSUPPORTED_OPTIONS",
+                "message": "Per-request analyzer options are unsupported; use the program's stored analysis configuration"}}
     port = _get_instance_port(port)
 
     data = {"background": str(background).lower()}
@@ -4935,6 +5014,151 @@ def datatypes_search(name: str, offset: int = 0, limit: int = 100,
         simplified.setdefault("limit", limit)
         simplified.setdefault("exact", exact)
     return simplified
+
+
+# ================= Live backend updates =================
+
+def _plugin_error(code: str, message: str) -> dict:
+    return {"success": False, "error": {"code": code, "message": message}}
+
+
+def _plugin_local_url(port: int = None) -> str:
+    selected = current_instance_port if port is None else port
+    if not 1 <= selected <= 65535:
+        raise ValueError("Invalid Ghidra port")
+    # Discovery probes backend routes, which are intentionally paused during a swap.
+    with instances_lock:
+        registered = active_instances.get(selected, {}).get("url")
+    host_name = f"[{ghidra_host}]" if ":" in ghidra_host and not ghidra_host.startswith("[") else ghidra_host
+    url = (registered or f"http://{host_name}:{selected}").rstrip("/")
+    parsed = urlparse(url)
+    host = parsed.hostname
+    if (parsed.scheme != "http" or parsed.username or parsed.password
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+        raise ValueError("Plugin updates require a local HTTP listener")
+    if host != "localhost":
+        if not host or not ipaddress.ip_address(host).is_loopback:
+            raise ValueError("Plugin updates require a loopback Ghidra instance")
+    return url
+
+
+def _plugin_json_request(method: str, url: str, body: dict = None, token: str = None) -> dict:
+    headers = {"Accept": "application/json"}
+    if token is not None:
+        headers["X-GhydraMCP-Update-Token"] = token
+    response = requests.request(method, url, json=body, headers=headers,
+                                timeout=DEFAULT_TIMEOUT, allow_redirects=False)
+    if response.is_redirect:
+        return _plugin_error("UPDATE_REDIRECT_REFUSED", "Update controls must not redirect")
+    result = response.json()
+    if not isinstance(result, dict):
+        return _plugin_error("INVALID_CONTROL_RESPONSE", "Expected a JSON object from the loader")
+    return result
+
+
+def _plugin_token(url: str) -> str:
+    configured = os.environ.get("GHYDRAMCP_UPDATE_TOKEN")
+    if configured:
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", configured):
+            raise ValueError("GHYDRAMCP_UPDATE_TOKEN must contain 64 hexadecimal characters")
+        return configured
+    configured_file = os.environ.get("GHYDRAMCP_UPDATE_TOKEN_FILE")
+    if configured_file:
+        path = Path(configured_file).expanduser()
+    else:
+        status = _plugin_json_request("GET", url + "/plugin/status")
+        if not status.get("success"):
+            raise ValueError("Cannot discover the loader token file; reinstall the loader and restart Ghidra first")
+        path = Path(status.get("result", {}).get("tokenFile", ""))
+        if (not path.is_absolute() or path.name != "update.token" or ".." in path.parts
+                or not path.parent.resolve().is_relative_to(Path.home().resolve())):
+            raise ValueError("Loader reported an unexpected token path; configure GHYDRAMCP_UPDATE_TOKEN_FILE explicitly")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(path, flags)
+    with os.fdopen(descriptor, "r", encoding="ascii") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 128:
+            raise ValueError("Update token must be a small regular file")
+        if os.name == "posix" and (info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077):
+            raise ValueError("Update token must belong to this user and have private permissions")
+        token = stream.read(129).strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", token):
+        raise ValueError("Invalid update token file")
+    return token
+
+
+@mcp.tool()
+def plugin_update_status(port: int = None) -> dict:
+    """Get loader readiness, active/previous backend builds, and the last asynchronous update job.
+
+    Works while normal API requests are paused. Updates affect every GhydraMCP
+    instance in the selected Ghidra JVM. Does not change GUI or program selection.
+    """
+    try:
+        return _plugin_json_request("GET", _plugin_local_url(port) + "/plugin/status")
+    except (OSError, ValueError, requests.RequestException) as error:
+        return _plugin_error("PLUGIN_STATUS_FAILED", str(error))
+
+
+@mcp.tool()
+def plugin_update(path: str, sha256: str = None, wait_seconds: int = 30, port: int = None, force: bool = False) -> dict:
+    """Stage and activate a local GhydraMCP backend JAR without restarting Ghidra.
+
+    Supply target/GhydraMCP-backend.jar, not an extension ZIP or loader JAR. If
+    sha256 is omitted, the bridge hashes the local artifact. The loader validates
+    that digest and its protocol before loading it. wait_seconds (0..300) bounds
+    the pause waiting for active requests and analysis; a busy timeout retains
+    the current backend. Poll plugin_update_status until the job finishes.
+    Existing programs and unsaved edits survive the handover. The selection is
+    unchanged for an already active digest unless force=True requests a fresh
+    backend generation; this preserves the previous distinct rollback artifact.
+    The selected artifact is also used after the next Ghidra restart.
+    Requires the loader to be installed
+    once and the updated MCP bridge to be running on the same machine as Ghidra.
+    """
+    try:
+        url = _plugin_local_url(port)
+        if not isinstance(wait_seconds, int) or not 0 <= wait_seconds <= 300:
+            raise ValueError("wait_seconds must be between 0 and 300")
+        artifact = Path(path).expanduser().resolve(strict=True)
+        if not artifact.is_file() or artifact.stat().st_size > 64 * 1024 * 1024:
+            raise ValueError("Backend must be a regular JAR no larger than 64 MiB")
+        if sha256 is None:
+            digest = hashlib.sha256()
+            with artifact.open("rb") as stream:
+                for block in iter(lambda: stream.read(65536), b""):
+                    digest.update(block)
+            sha256 = digest.hexdigest()
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", sha256):
+            raise ValueError("sha256 must contain 64 hexadecimal characters")
+        token = _plugin_token(url)
+        body = {
+            "path": str(artifact), "sha256": sha256, "waitSeconds": wait_seconds,
+        }
+        if force:
+            body["force"] = True
+        return _plugin_json_request("POST", url + "/plugin/update", body, token)
+    except (OSError, ValueError, requests.RequestException) as error:
+        return _plugin_error("PLUGIN_UPDATE_FAILED", str(error))
+
+
+@mcp.tool()
+def plugin_rollback(wait_seconds: int = 30, port: int = None) -> dict:
+    """Asynchronously reload the previous backend across this Ghidra JVM.
+
+    Uses the same drain and compatibility checks as plugin_update. Preserves
+    program state; rollback changes backend code, it does not undo program edits.
+    Poll plugin_update_status for completion.
+    """
+    try:
+        url = _plugin_local_url(port)
+        if not isinstance(wait_seconds, int) or not 0 <= wait_seconds <= 300:
+            raise ValueError("wait_seconds must be between 0 and 300")
+        return _plugin_json_request("POST", url + "/plugin/rollback", {
+            "waitSeconds": wait_seconds,
+        }, _plugin_token(url))
+    except (OSError, ValueError, requests.RequestException) as error:
+        return _plugin_error("PLUGIN_ROLLBACK_FAILED", str(error))
 
 
 # ================= Startup =================

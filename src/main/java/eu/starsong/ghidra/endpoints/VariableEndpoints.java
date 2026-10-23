@@ -33,7 +33,6 @@ package eu.starsong.ghidra.endpoints;
     import java.nio.charset.StandardCharsets;
     import java.util.*;
     import java.util.concurrent.atomic.AtomicBoolean;
-    import javax.swing.SwingUtilities;
     import java.lang.reflect.InvocationTargetException;
 
 

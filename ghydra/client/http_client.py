@@ -306,7 +306,8 @@ class GhidraHTTPClient:
             if isinstance(error, dict):
                 raise GhidraAPIError(
                     error.get("message", "Unknown error"),
-                    error.get("code", "UNKNOWN")
+                    error.get("code", "UNKNOWN"),
+                    response_data=data
                 )
             raise GhidraAPIError(str(error), "UNKNOWN")
 

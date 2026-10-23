@@ -13,7 +13,7 @@
     <fileSets>
         <!-- Copy extension files to GhydraMCP/ directory -->
         <fileSet>
-            <directory>src/main/resources</directory>
+            <directory>${project.build.outputDirectory}</directory>
             <includes>
                 <include>extension.properties</include>
                 <include>Module.manifest</include>
@@ -22,13 +22,15 @@
         </fileSet>
     </fileSets>
     
-    <dependencySets>
-        <!-- Include the main project JAR as GhydraMCP.jar -->
-        <dependencySet>
-            <useProjectArtifact>true</useProjectArtifact>
+    <files>
+        <file>
+            <source>${project.build.directory}/GhydraMCP.jar</source>
             <outputDirectory>GhydraMCP/lib</outputDirectory>
-            <outputFileNameMapping>GhydraMCP.jar</outputFileNameMapping>
-            <unpack>false</unpack>
-        </dependencySet>
-    </dependencySets>
+        </file>
+        <!-- Backend must stay outside lib so Ghidra never loads its classes permanently. -->
+        <file>
+            <source>${project.build.directory}/GhydraMCP-backend.jar</source>
+            <outputDirectory>GhydraMCP/backend</outputDirectory>
+        </file>
+    </files>
 </assembly>

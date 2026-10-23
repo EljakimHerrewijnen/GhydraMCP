@@ -7,7 +7,8 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import eu.starsong.ghidra.api.ResponseBuilder;
 import eu.starsong.ghidra.util.TransactionHelper;
-import ghidra.app.plugin.core.colorizer.ColorizingService;
+import ghidra.app.util.viewer.listingpanel.PropertyBasedBackgroundColorModel;
+import ghidra.program.database.IntRangeMap;
 import ghidra.program.model.address.AddressSet;
 import ghidra.program.model.address.AddressSetView;
 import ghidra.program.model.address.Address;
@@ -29,8 +30,6 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicReference;
-import javax.swing.SwingUtilities;
 
 public class MemoryEndpoints extends AbstractEndpoint {
 
@@ -406,12 +405,6 @@ private void handleAddressBackgroundColor(HttpExchange exchange, String addressS
             return;
         }
 
-        ColorizingService colorService = getColorizingService();
-        if (colorService == null) {
-            sendErrorResponse(exchange, 503, "Colorizing service not available", "SERVICE_UNAVAILABLE");
-            return;
-        }
-
         if ("POST".equals(method) || "PATCH".equals(method)) {
             Map<String, String> payload = parseJsonPostParams(exchange);
             String colorValue = payload.get("color");
@@ -431,10 +424,9 @@ private void handleAddressBackgroundColor(HttpExchange exchange, String addressS
             try {
                 final Address targetAddress = address;
                 final Color targetColor = color;
-                final ColorizingService targetService = colorService;
-                boolean success = executeOnEdtInTransaction(program,
+                boolean success = TransactionHelper.executeInTransaction(program,
                     "Set background color at " + targetAddress,
-                    () -> setBackgroundColor(targetService, targetAddress, targetColor));
+                    () -> setBackgroundColor(program, new AddressSet(targetAddress, targetAddress), targetColor));
 
                 if (!success) {
                     sendErrorResponse(exchange, 500, "Failed to set background color", "BACKGROUND_COLOR_SET_FAILED");
@@ -464,10 +456,9 @@ private void handleAddressBackgroundColor(HttpExchange exchange, String addressS
         if ("DELETE".equals(method)) {
             try {
                 final Address targetAddress = address;
-                final ColorizingService targetService = colorService;
-                boolean success = executeOnEdtInTransaction(program,
+                boolean success = TransactionHelper.executeInTransaction(program,
                     "Clear background color at " + targetAddress,
-                    () -> clearBackgroundColorAtAddress(targetService, targetAddress));
+                    () -> clearBackgroundColorAtAddress(program, targetAddress));
 
                 if (!success) {
                     sendErrorResponse(exchange, 500, "Failed to clear background color", "BACKGROUND_COLOR_CLEAR_FAILED");
@@ -515,12 +506,6 @@ private void handleBackgroundColorsRequest(HttpExchange exchange) throws IOExcep
         Program program = getCurrentProgram();
         if (program == null) {
             sendErrorResponse(exchange, 400, "No program loaded", "NO_PROGRAM_LOADED");
-            return;
-        }
-
-        ColorizingService colorService = getColorizingService();
-        if (colorService == null) {
-            sendErrorResponse(exchange, 503, "Colorizing service not available", "SERVICE_UNAVAILABLE");
             return;
         }
 
@@ -580,12 +565,11 @@ private void handleBackgroundColorsRequest(HttpExchange exchange) throws IOExcep
             }
 
             try {
-                final ColorizingService typedService = colorService;
                 final Color targetColor = color;
                 final AddressSet targetSet = addressSet;
-                boolean success = executeOnEdtInTransaction(program,
+                boolean success = TransactionHelper.executeInTransaction(program,
                     "Set background colors",
-                    () -> setBackgroundColor(typedService, targetSet, targetColor));
+                    () -> setBackgroundColor(program, targetSet, targetColor));
                 if (!success) {
                     sendErrorResponse(exchange, 500, "Failed to set background colors", "BACKGROUND_COLOR_SET_FAILED");
                     return;
@@ -612,10 +596,9 @@ private void handleBackgroundColorsRequest(HttpExchange exchange) throws IOExcep
         }
 
         try {
-            final ColorizingService targetService = colorService;
-            boolean success = executeOnEdtInTransaction(program,
+            boolean success = TransactionHelper.executeInTransaction(program,
                 "Clear all background colors",
-                () -> clearAllBackgroundColors(targetService, program));
+                () -> clearAllBackgroundColors(program));
 
             if (!success) {
                 sendErrorResponse(exchange, 500, "Failed to clear all background colors", "BACKGROUND_COLOR_CLEAR_FAILED");
@@ -643,88 +626,26 @@ private void handleBackgroundColorsRequest(HttpExchange exchange) throws IOExcep
     }
 }
 
-private ColorizingService getColorizingService() {
-    PluginTool currentTool = getTool();
-    if (currentTool == null) {
-        return null;
-    }
-
-    try {
-        return currentTool.getService(ColorizingService.class);
-    } catch (Exception e) {
-        Msg.debug(this, "Error resolving ColorizingService: " + e.getMessage());
-        return null;
-    }
-}
-
-private boolean setBackgroundColor(ColorizingService colorService, Address address, Color color) {
-    AddressSet set = new AddressSet(address, address);
-    return setBackgroundColor(colorService, set, color);
-}
-
-private boolean setBackgroundColor(ColorizingService colorService, AddressSetView set, Color color) {
-    if (set == null || set.isEmpty()) {
-        throw new IllegalArgumentException("Address set is empty");
-    }
-    colorService.setBackgroundColor(set, color);
+// The GUI ColorizingService always edits the active GUI program. Use the same
+// persisted color map directly so background API targets remain independent.
+private boolean setBackgroundColor(Program program, AddressSetView set, Color color) throws Exception {
+    if (set == null || set.isEmpty()) throw new IllegalArgumentException("Address set is empty");
+    IntRangeMap map = program.getIntRangeMap(PropertyBasedBackgroundColorModel.COLOR_PROPERTY_NAME);
+    if (map == null) map = program.createIntRangeMap(PropertyBasedBackgroundColorModel.COLOR_PROPERTY_NAME);
+    map.setValue(set, color.getRGB());
     return true;
 }
 
-private boolean clearBackgroundColorAtAddress(ColorizingService colorService, Address address) {
-    colorService.clearBackgroundColor(address, address);
+private boolean clearBackgroundColorAtAddress(Program program, Address address) {
+    IntRangeMap map = program.getIntRangeMap(PropertyBasedBackgroundColorModel.COLOR_PROPERTY_NAME);
+    if (map != null) map.clearValue(address, address);
     return true;
 }
 
-private boolean clearAllBackgroundColors(ColorizingService colorService, Program program) {
-    colorService.clearAllBackgroundColors();
+private boolean clearAllBackgroundColors(Program program) {
+    IntRangeMap map = program.getIntRangeMap(PropertyBasedBackgroundColorModel.COLOR_PROPERTY_NAME);
+    if (map != null) map.clearAll();
     return true;
-}
-
-@FunctionalInterface
-private interface EdtSupplier<T> {
-    T get() throws Exception;
-}
-
-private <T> T executeOnEdt(EdtSupplier<T> operation) throws Exception {
-    if (SwingUtilities.isEventDispatchThread()) {
-        return operation.get();
-    }
-
-    AtomicReference<T> result = new AtomicReference<>();
-    AtomicReference<Exception> error = new AtomicReference<>();
-
-    SwingUtilities.invokeAndWait(() -> {
-        try {
-            result.set(operation.get());
-        } catch (Exception e) {
-            error.set(e);
-        }
-    });
-
-    if (error.get() != null) {
-        throw error.get();
-    }
-
-    return result.get();
-}
-
-private <T> T executeOnEdtInTransaction(Program program, String transactionName, EdtSupplier<T> operation)
-        throws Exception {
-    return executeOnEdt(() -> {
-        int txId = program.startTransaction(transactionName);
-        if (txId < 0) {
-            throw new IllegalStateException("Failed to start transaction: " + transactionName);
-        }
-
-        boolean commit = false;
-        try {
-            T result = operation.get();
-            commit = true;
-            return result;
-        } finally {
-            program.endTransaction(txId, commit);
-        }
-    });
 }
 
 private List<String> parseAddressInputs(String addressesRaw) {
@@ -920,20 +841,16 @@ private String getCommentByType(Program program, Address address, String comment
 /**
  * Set a comment by type at the specified address
  */
-private boolean setCommentByType(Program program, Address address, String commentType, String comment) {
+private boolean setCommentByType(Program program, Address address, String commentType, String comment)
+        throws TransactionHelper.TransactionException {
     if (program == null) return false;
 
     CommentType type = getCommentType(commentType);
 
-    try {
-        return TransactionHelper.executeInTransaction(program, "Set " + commentType + " comment at " + address, () -> {
-            program.getListing().setComment(address, type, comment);
-            return true;
-        });
-    } catch (Exception e) {
-        Msg.error(this, "Error setting comment", e);
-        return false;
-    }
+    return TransactionHelper.executeInTransaction(program, "Set " + commentType + " comment at " + address, () -> {
+        program.getListing().setComment(address, type, comment);
+        return true;
+    });
 }
 
 /**
@@ -1907,6 +1824,13 @@ private void handleDisassemblyAtAddress(HttpExchange exchange, String addressStr
                                            String message,
                                            String code,
                                            Map<String, Object> details) throws IOException {
+        for (String policyCode : new String[]{"PROGRAM_IN_GUI", "PROGRAM_BUSY"}) {
+            if (message != null && message.contains(policyCode + ":")) {
+                statusCode = 409;
+                code = policyCode;
+                break;
+            }
+        }
         ResponseBuilder builder = new ResponseBuilder(exchange, port)
             .success(false)
             .error(message, code);

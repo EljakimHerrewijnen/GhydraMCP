@@ -2,6 +2,42 @@
 
 This document describes how to test the GhydraMCP plugin and bridge.
 
+## Program loading and saving checks
+
+Run the offline MCP/CLI checks without a running Ghidra instance:
+
+```bash
+python -m unittest discover -s tests -p test_program_commands.py -v
+```
+
+Run the Java lifecycle checks against a complete installed Ghidra runtime:
+
+```bash
+GHIDRA_HOME=/path/to/ghidra python3 scripts/test_program_lifecycle.py
+```
+
+These checks compile the plugin and tests, verify detached loading and consumer cleanup, exercise HTTP reads and mutations with a stub GUI service, check independent API selection, color targeting, analysis, batch rollback, busy transactions, GUI mutation opt-in and request isolation, deletion, and partial saveall failures, and save/reopen a real database. A paused mutation must leave Swing responsive. Check-in tests reject unsafe merge paths before invoking Ghidra. Projects and Ghidra settings are temporary; no running instance is modified. The tests under `tests/java` require runtime dependencies beyond the repository's compile-only JAR subset. They do not verify modal behavior in a live CodeBrowser or network operations against a connected shared server.
+
+## Backend reload checks
+
+The same lifecycle runner packages the loader/backend JARs and also tests live backend replacement over real HTTP sockets. Its Python interpreter needs the bridge dependencies (`mcp==1.6.0`, `requests`). Run the bridge unit checks separately:
+
+```bash
+python -m unittest discover -s tests -p test_plugin_updates.py -v
+```
+
+`BackendReloadChecks` verifies all-instance handover, rollback, persisted selection after coordinator restart, checksum/protocol rejection, authentication and browser rejection, failed preparation in a second tool, busy request and background-analysis drain, unchanged GUI selection and undo state, unsaved program ownership, native decompiler retirement/recreation, tool removal on Swing, and fallback after corrupting a staged test artifact. It changes actual backend bytecode and verifies the changed response. It also starts the Python bridge over MCP stdio and updates/rolls back within one client session. Fixtures, sockets, settings, projects, and tokens are isolated from the running Ghidra installation; the bridge fixture disables normal port discovery.
+
+After reinstalling the loader, test in a live CodeBrowser using a separate newly built backend. A matching active SHA-256 is normally a no-op; `force=True` verifies reinstalling the current artifact and changes `active.generation` while retaining the previous distinct rollback artifact:
+
+1. Reconnect the MCP client to the updated bridge and run `plugin_update_status`.
+2. Open an independent background API program and leave an unsaved edit; keep a different GUI program and cursor selected.
+3. Run `plugin_update` with the new backend JAR and poll `plugin_update_status` until the job finishes. Verify its active build/digest, API selection, unsaved edit, and unchanged GUI navigation.
+4. Run `plugin_rollback`, poll again, then verify the same state and save/read-back through the restored backend.
+5. With multiple CodeBrowsers, verify that every reported port serves the new/restored build. Exercise a long API analysis and a short drain deadline to verify busy failure without GUI dialogs.
+
+The live GUI checks above remain manual; the automated checks use a stub GUI service inside the full headless Ghidra runtime.
+
 ## Prerequisites
 
 - Python 3.11 or higher

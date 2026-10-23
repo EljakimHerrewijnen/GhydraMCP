@@ -26,6 +26,7 @@
     <maven.install.skip>true</maven.install.skip>
     <maven.build.timestamp.format>yyyyMMdd-HHmmss</maven.build.timestamp.format>
     <revision>dev</revision>
+    <ghidra.version>11.4.2</ghidra.version>
     <release.label>${git.commit.id.abbrev}-${maven.build.timestamp}</release.label>
     <plugin.zip.filename>GhydraMCP-${release.label}.zip</plugin.zip.filename>
     <complete.zip.filename>GhydraMCP-Complete-${release.label}.zip</complete.zip.filename>
@@ -166,7 +167,7 @@
             <manifestEntries>
               <Implementation-Title>GhydraMCP</Implementation-Title>
               <Implementation-Version>${release.label}</Implementation-Version>
-              <Plugin-Class>eu.starsong.ghidra.GhydraMCP</Plugin-Class>
+              <Plugin-Class>eu.starsong.ghidra.GhydraMCPPlugin</Plugin-Class>
               <Plugin-Name>GhydraMCP</Plugin-Name>
               <Plugin-Version>${release.label}</Plugin-Version>
               <Plugin-Author>LaurieWired, Teal Bauer</Plugin-Author>
@@ -178,6 +179,37 @@
           </excludes>
           <outputDirectory>${project.build.directory}</outputDirectory>
         </configuration>
+        <executions>
+          <execution>
+            <id>default-jar</id>
+            <configuration>
+              <includes>
+                <include>eu/starsong/ghidra/GhydraMCPPlugin*.class</include>
+                <include>eu/starsong/ghidra/reload/**</include>
+              </includes>
+            </configuration>
+          </execution>
+          <execution>
+            <id>reloadable-backend</id>
+            <phase>package</phase>
+            <goals><goal>jar</goal></goals>
+            <configuration>
+              <classifier>backend</classifier>
+              <includes><include>eu/starsong/ghidra/**</include></includes>
+              <excludes>
+                <exclude>eu/starsong/ghidra/GhydraMCPPlugin*.class</exclude>
+                <exclude>eu/starsong/ghidra/reload/**</exclude>
+              </excludes>
+              <archive>
+                <manifestEntries>
+                  <Ghydra-Loader-Protocol>1</Ghydra-Loader-Protocol>
+                  <Ghydra-API-Version>2020</Ghydra-API-Version>
+                  <Ghydra-Backend-Class>eu.starsong.ghidra.backend.GhydraBackend</Ghydra-Backend-Class>
+                </manifestEntries>
+              </archive>
+            </configuration>
+          </execution>
+        </executions>
       </plugin>
 
       <!-- The Assembly Plugin -->
@@ -280,6 +312,7 @@
       <properties>
         <ghidra.generic.jar>${env.GHIDRA_HOME}/Ghidra/Framework/Generic/lib/Generic.jar</ghidra.generic.jar>
         <ghidra.softwaremodeling.jar>${env.GHIDRA_HOME}/Ghidra/Framework/SoftwareModeling/lib/SoftwareModeling.jar</ghidra.softwaremodeling.jar>
+        <ghidra.db.jar>${env.GHIDRA_HOME}/Ghidra/Framework/DB/lib/DB.jar</ghidra.db.jar>
         <ghidra.project.jar>${env.GHIDRA_HOME}/Ghidra/Framework/Project/lib/Project.jar</ghidra.project.jar>
         <ghidra.docking.jar>${env.GHIDRA_HOME}/Ghidra/Framework/Docking/lib/Docking.jar</ghidra.docking.jar>
         <ghidra.decompiler.jar>${env.GHIDRA_HOME}/Ghidra/Features/Decompiler/lib/Decompiler.jar</ghidra.decompiler.jar>
