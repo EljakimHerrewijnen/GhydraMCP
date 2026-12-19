@@ -17,6 +17,7 @@ import eu.starsong.ghidra.reload.Backend;
 /** Explicit analysis jobs without tool background commands, task dialogs, or error popups. */
 public final class ApiAnalysis {
     private static final Map<Program, Job> jobs = new WeakHashMap<>();
+    private static boolean stopping;
     private static final ExecutorService workers = Executors.newCachedThreadPool(task -> {
         Thread thread = new Thread(null, task, "GhydraMCP-analysis", 4 * 1024 * 1024);
         thread.setDaemon(true);
@@ -34,6 +35,23 @@ public final class ApiAnalysis {
 
     public static boolean isIdle() {
         synchronized (jobs) { return jobs.values().stream().noneMatch(job -> job.running); }
+    }
+
+    /** Stops accepting jobs, cancels native monitors, and waits for transaction cleanup. */
+    public static boolean cancelAndAwait(int seconds) throws InterruptedException {
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(seconds);
+        synchronized(jobs) {
+            stopping=true;
+            for(Job job:jobs.values()) if(job.running) job.monitor.cancel();
+            workers.shutdown();
+            while(jobs.values().stream().anyMatch(job->job.running)) {
+                long remaining=deadline-System.nanoTime();
+                if(remaining<=0)return false;
+                TimeUnit.NANOSECONDS.timedWait(jobs,remaining);
+            }
+        }
+        long remaining=deadline-System.nanoTime();
+        return workers.awaitTermination(Math.max(0,remaining),TimeUnit.NANOSECONDS);
     }
 
     public static void shutdown() {
@@ -55,6 +73,7 @@ public final class ApiAnalysis {
         }
         Job job = new Job();
         synchronized (jobs) {
+            if(stopping) throw new IllegalStateException("ANALYSIS_STOPPING");
             Job previous = jobs.get(program);
             if (previous != null && previous.running) throw new IllegalStateException("ANALYSIS_RUNNING");
             if (AutoAnalysisManager.getAnalysisManager(program).isAnalyzing()) {
@@ -66,7 +85,9 @@ public final class ApiAnalysis {
             if (!program.addConsumer(job)) throw new IllegalStateException("PROGRAM_CLOSED");
             jobs.put(program, job);
         }
+        var context = eu.starsong.ghidra.workbench.RequestContext.current();
         Runnable work = () -> {
+            if (context != null) eu.starsong.ghidra.workbench.RequestContext.enter(context);
             try {
                 if (ProgramAccess.isInGui(program)) throw new IllegalStateException("PROGRAM_IN_GUI");
                 AutoAnalysisManager manager = AutoAnalysisManager.getAnalysisManager(program);
@@ -83,11 +104,19 @@ public final class ApiAnalysis {
             } catch (Exception e) {
                 job.error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             } finally {
-                job.running = false;
+                if (background && context != null) eu.starsong.ghidra.workbench.RequestContext.clear();
                 program.release(job);
+                synchronized(jobs) {job.running = false; jobs.notifyAll();}
             }
         };
-        if (background) workers.execute(work);
+        if (background) {
+            try { workers.execute(work); }
+            catch (java.util.concurrent.RejectedExecutionException rejected) {
+                program.release(job);
+                synchronized(jobs) { job.running=false; jobs.notifyAll(); }
+                throw new IllegalStateException("ANALYSIS_STOPPING",rejected);
+            }
+        }
         else {
             work.run();
             if (job.error != null) throw new java.io.IOException("Analysis failed: " + job.error);

@@ -45,6 +45,15 @@ mvnw.cmd
 .env
 .env.*
 
+# Local Ghidra projects and runtime credentials
+*.gpr
+*.rep/
+*.token
+*.pem
+*.key
+*.p12
+*.jks
+
 # Java crash logs (if any)
 hs_err_pid*
 replay_pid*

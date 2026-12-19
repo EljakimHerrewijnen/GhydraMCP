@@ -18,6 +18,7 @@ import java.util.*;
 /** All API behavior is loaded from an immutable backend JAR, outside Ghidra's classpath. */
 public final class GhydraBackend implements Backend {
     private final PluginTool tool;
+    private final eu.starsong.ghidra.workbench.WorkbenchRuntime runtime;
     private final int port;
     private final boolean isBaseInstance;
     private final Map<Integer, GhydraMCPPlugin> activeInstances = GhydraMCPPlugin.activeInstances;
@@ -25,20 +26,26 @@ public final class GhydraBackend implements Backend {
 
     public GhydraBackend(BackendContext context) {
         tool = context.tool();
+        runtime = new eu.starsong.ghidra.workbench.WorkbenchRuntime(tool);
         port = context.port();
         isBaseInstance = context.baseInstance();
     }
 
+    public GhydraBackend(eu.starsong.ghidra.workbench.WorkbenchRuntime runtime, int port) {
+        this.runtime = runtime; this.port = port; this.tool = null; this.isBaseInstance = true;
+    }
+
     @Override public void register(HttpServer routes) {
-        HttpServer server = new ApiHttpServer(routes);
+        HttpServer server = new ApiHttpServer(routes, runtime);
+        runtime.register(server, port);
         registerMetaEndpoints(server);
         registerProjectEndpoints(server);
         new InstanceEndpoints(getCurrentProgram(), port, activeInstances).registerEndpoints(server);
         registerProgramDependentEndpoints(server);
         registerRootEndpoint(server);
     }
-    @Override public boolean isIdle() { return ApiAnalysis.isIdle(); }
-    @Override public void close() { decompilerCache.dispose(); }
+    @Override public boolean isIdle() { return ApiAnalysis.isIdle() && !runtime.hasUnsavedChanges(); }
+    @Override public void close() { decompilerCache.dispose(); runtime.close(); }
     @Override public void retireGeneration() { ApiAnalysis.shutdown(); }
 
     /**
@@ -72,6 +79,11 @@ public final class GhydraBackend implements Backend {
         new AutomationEndpoints(currentProgram, port, tool, decompilerCache).registerEndpoints(server);
         new ProjectManagementEndpoints(currentProgram, port, tool).registerEndpoints(server);
         new ProgramEndpoints(currentProgram, port, tool, decompilerCache).registerEndpoints(server);
+        if (tool != null) {
+            new PeImportEndpoints(currentProgram, port, tool).registerEndpoints(server);
+            new ProjectDocumentsEndpoints(currentProgram, port, tool).registerEndpoints(server);
+            new BinaryImportEndpoints(currentProgram, port, tool).registerEndpoints(server);
+        }
 
         Msg.info(this, "Registered program-dependent endpoints. Programs will be checked at runtime.");
     }
@@ -129,7 +141,7 @@ public final class GhydraBackend implements Backend {
                     infoData.put("executable", program.getExecutablePath());
                 }
 
-                Project project = tool.getProject();
+                Project project = tool == null ? null : tool.getProject();
                 if (project != null) {
                     infoData.put("project", project.getName());
                     infoData.put("projectLocation", project.getProjectLocator().toString());
@@ -172,7 +184,7 @@ public final class GhydraBackend implements Backend {
             try {
                 if ("GET".equals(exchange.getRequestMethod())) {
                     List<Map<String, String>> projects = new ArrayList<>();
-                    Project project = tool.getProject();
+                    Project project = tool == null ? null : tool.getProject();
                     if (project != null) {
                         Map<String, String> projInfo = new HashMap<>();
                         projInfo.put("name", project.getName());
@@ -223,7 +235,7 @@ public final class GhydraBackend implements Backend {
                 String projectName = path.substring("/projects/".length());
 
                 if ("GET".equals(exchange.getRequestMethod())) {
-                    Project currentProject = tool.getProject();
+                    Project currentProject = tool == null ? null : tool.getProject();
                     if (currentProject == null) {
                         HttpUtil.sendErrorResponse(exchange, 404, "No project is currently open", "NO_PROJECT_OPEN", port);
                         return;
@@ -297,7 +309,7 @@ public final class GhydraBackend implements Backend {
 
                 // Add links to program-dependent endpoints if a program is loaded
                 if (getCurrentProgram() != null) {
-                    Project project = tool.getProject();
+                    Project project = tool == null ? null : tool.getProject();
                     String projectName = (project != null) ? project.getName() : "unknown";
 
                     builder.addLink("program", "/program")

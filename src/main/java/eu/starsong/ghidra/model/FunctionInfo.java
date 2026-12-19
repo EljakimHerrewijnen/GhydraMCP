@@ -15,6 +15,8 @@ public class FunctionInfo {
     private List<ParameterInfo> parameters;
     private String decompilation;
     private boolean isExternal;
+    private boolean externalEntryPoint;
+    private boolean variadic;
     private String callingConvention;
     private String namespace;
 
@@ -150,6 +152,11 @@ public class FunctionInfo {
         isExternal = external;
     }
 
+    public boolean isExternalEntryPoint() { return externalEntryPoint; }
+    public void setExternalEntryPoint(boolean value) { externalEntryPoint = value; }
+    public boolean isVariadic() { return variadic; }
+    public void setVariadic(boolean value) { variadic = value; }
+
     /**
      * @return The function's calling convention
      */
@@ -199,6 +206,8 @@ public class FunctionInfo {
         private List<ParameterInfo> parameters = new ArrayList<>();
         private String decompilation;
         private boolean isExternal;
+        private boolean externalEntryPoint;
+        private boolean variadic;
         private String callingConvention;
         private String namespace;
 
@@ -247,17 +256,30 @@ public class FunctionInfo {
             return this;
         }
 
+        public Builder externalEntryPoint(boolean value) {
+            externalEntryPoint = value;
+            return this;
+        }
+
+        public Builder variadic(boolean value) {
+            variadic = value;
+            return this;
+        }
+
         public Builder namespace(String namespace) {
             this.namespace = namespace;
             return this;
         }
 
         public FunctionInfo build() {
-            return new FunctionInfo(
+            FunctionInfo info = new FunctionInfo(
                 name, address, signature, returnType,
                 parameters, decompilation, isExternal,
                 callingConvention, namespace
             );
+            info.setExternalEntryPoint(externalEntryPoint);
+            info.setVariadic(variadic);
+            return info;
         }
     }
 

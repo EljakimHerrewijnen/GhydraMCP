@@ -839,8 +839,10 @@ public class GhidraUtil {
 
                 function.setReturnType(returnType, sourceType);
 
-                if (functionDef.getCallingConvention() != null) {
-                    String callingConvention = functionDef.getCallingConvention().getName();
+                String callingConvention = functionDef.getCallingConventionName();
+                if (callingConvention != null &&
+                    !Function.UNKNOWN_CALLING_CONVENTION_STRING.equals(callingConvention) &&
+                    !Function.DEFAULT_CALLING_CONVENTION_STRING.equals(callingConvention)) {
                     function.setCallingConvention(callingConvention);
                 }
 
@@ -849,6 +851,10 @@ public class GhidraUtil {
                     true,
                     sourceType,
                     parameters.toArray(new Variable[0]));
+
+                // Parsing "..." does not make replaceParameters set this flag.
+                // A later fixed-argument signature must clear it again as well.
+                function.setVarArgs(functionDef.hasVarArgs());
 
                 return SignatureUpdateResult.success("Signature updated successfully");
             } catch (Exception e) {

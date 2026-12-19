@@ -195,7 +195,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
      * Handle POST /programs - create a new, empty program in the project.
      *
      * Body params (JSON):
-     *   name           (required) program/file name, e.g. "rom_fwbl1"
+     *   name           (required) program/file name, e.g. "sample.bin"
      *   languageId     (optional) Ghidra LanguageID, default "AARCH64:LE:64:v8A"
      *   compilerSpecId (optional) compiler-spec id; default = language default
      *   folder         (optional) project folder path, default "/" (created if missing)
@@ -794,7 +794,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
                 // Add HATEOAS links
                 builder.addLink("self", "/program");
                 
-                Project project = tool.getProject();
+                Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
                 if (project != null) {
                     builder.addLink("project", "/projects/" + project.getName());
                 }
@@ -1158,7 +1158,7 @@ public class ProgramEndpoints extends AbstractEndpoint {
             return null;
         }
         
-        Project project = tool.getProject();
+        Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
         String projectName = project != null ? project.getName() : "unknown";
         String programId = projectName + ":" + program.getDomainFile().getPathname();
         

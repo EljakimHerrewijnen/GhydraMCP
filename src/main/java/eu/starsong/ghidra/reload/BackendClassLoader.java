@@ -13,6 +13,7 @@ final class BackendClassLoader extends URLClassLoader {
     @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
         boolean implementation = name.startsWith("eu.starsong.ghidra.") &&
             !name.startsWith("eu.starsong.ghidra.reload.") &&
+            !name.startsWith("eu.starsong.ghidra.documents.") &&
             !name.equals("eu.starsong.ghidra.GhydraMCPPlugin") &&
             !name.startsWith("eu.starsong.ghidra.GhydraMCPPlugin$");
         if (!implementation) return super.loadClass(name, resolve);

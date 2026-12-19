@@ -75,6 +75,52 @@ public class ProgramHttpChecks {
         return JsonParser.parseString(response.body()).getAsJsonObject().getAsJsonObject("result");
     }
 
+    private void checkMemoryWrites(Program program) throws Exception {
+        int size = 2 * 1024 * 1024;
+        result(request("POST", "/memory/blocks", """
+            {"name":"scratch","address":"0x4000","size":%d,"initialized":false,"writable":false}
+            """.formatted(size)), 201);
+        var memory = program.getMemory();
+        assertFalse(memory.getBlock("scratch").isInitialized());
+        JsonObject first = result(request("PATCH", "/memory/0x4000", "{\"bytes\":\"abcd\"}"), 200);
+        assertTrue(first.get("autoMadeWritable").getAsBoolean());
+        assertTrue(memory.getBlock("scratch").isInitialized());
+        assertFalse(memory.getBlock("scratch").isWrite());
+        result(request("PUT", "/memory/0x4002", "{\"bytes\":\"ef01\"}"), 200);
+        JsonObject read = result(request("GET", "/memory?address=0x4000&length=4", ""), 200);
+        assertEquals("ABCDEF01", read.get("hexBytes").getAsString());
+
+        byte[] bytes = new byte[size];
+        for (int i = 0; i < size; i++) bytes[i] = (byte) i;
+        String encoded = java.util.Base64.getEncoder().encodeToString(bytes);
+        JsonObject write = result(request("POST", "/memory/write", """
+            {"address":"0x4000","format":"base64","bytes":"%s"}
+            """.formatted(encoded)), 200);
+        assertEquals(size, write.get("bytesWritten").getAsInt());
+        byte[] actual = new byte[size];
+        assertEquals(size, memory.getBytes(memory.getBlock("scratch").getStart(), actual));
+        assertArrayEquals(bytes, actual);
+        assertFalse(memory.getBlock("scratch").isWrite());
+        result(request("DELETE", "/memory/blocks/scratch", ""), 200);
+        assertNull(memory.getBlock("scratch"));
+    }
+
+    private void checkDataAndComments(Program program) throws Exception {
+        var address = program.getAddressFactory().getAddress("1010");
+        result(request("POST", "/data/0x1010", "{\"type\":\"byte\"}"), 200);
+        result(request("PATCH", "/data/0x1010", "{\"name\":\"sample_value\"}"), 200);
+        assertEquals("sample_value", program.getSymbolTable().getPrimarySymbol(address).getName());
+        result(request("PATCH", "/data/0x1010/type", "{\"type\":\"int\"}"), 200);
+        assertEquals(4, program.getListing().getDefinedDataAt(address).getLength());
+        result(request("DELETE", "/data/0x1010", ""), 200);
+        assertNull(program.getListing().getDefinedDataAt(address));
+        for (String type : List.of("plate", "pre", "post", "eol", "repeatable")) {
+            String path = "/memory/0x1000/comments/" + type;
+            result(request("POST", path, "{\"comment\":\"" + type + " sample\"}"), 200);
+            assertEquals(type + " sample", result(request("GET", path, ""), 200).get("comment").getAsString());
+        }
+    }
+
     @Test public void backgroundSelectionAndSaveAllUseActualHttpRoutes() throws Exception {
         Path directory = Files.createTempDirectory("ghydra-http-check-");
         GhidraProject project = GhidraProject.createProject(directory.toString(), "check", true);
@@ -152,7 +198,8 @@ public class ProgramHttpChecks {
 
             result(request("POST", "/memory/blocks", "{\"name\":\"api_data\",\"address\":\"0x1000\",\"size\":256,\"initialized\":true}"), 201);
             result(request("POST", "/data/ensure", "{\"address\":\"0x1000\",\"type\":\"byte\",\"label\":\"api_label\"}"), 201);
-            result(request("POST", "/memory/0x1000/comments/eol", "{\"comment\":\"API comment\"}"), 200);
+            checkDataAndComments(api);
+            checkMemoryWrites(api);
             result(request("POST", "/memory/0x1000/background-color", "{\"color\":\"#123456\"}"), 200);
             String colorProperty = PropertyBasedBackgroundColorModel.COLOR_PROPERTY_NAME;
             assertEquals(Integer.valueOf(0xff123456), api.getIntRangeMap(colorProperty).getValue(api.getAddressFactory().getAddress("1000")));

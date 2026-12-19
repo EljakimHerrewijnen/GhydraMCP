@@ -63,7 +63,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
      * Handle POST /folders - create a project folder (with any missing parents).
      *
      * Body params (JSON):
-     *   path (required) folder path to create, e.g. "/G980FXXS2ATD5"
+     *   path (required) folder path to create, e.g. "/samples"
      */
     private void handleFolders(HttpExchange exchange) throws IOException {
         try {
@@ -80,7 +80,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             }
             final String folderPath = path.trim();
 
-            final Project project = tool.getProject();
+            final Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
             if (project == null) {
                 sendErrorResponse(exchange, 503, "No project is currently open", "NO_PROJECT_OPEN");
                 return;
@@ -120,7 +120,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
                 return;
             }
 
-            Project project = tool.getProject();
+            Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
             if (project == null) {
                 sendErrorResponse(exchange, 503, "No project is currently open", "NO_PROJECT_OPEN");
                 return;
@@ -178,7 +178,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             int offset = parseIntOrDefault(params.get("offset"), 0);
             int limit = parseIntOrDefault(params.get("limit"), 100);
 
-            Project project = tool.getProject();
+            Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
             if (project == null) {
                 sendErrorResponse(exchange, 503, "No project is currently open", "NO_PROJECT_OPEN");
                 return;
@@ -259,7 +259,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
                 return;
             }
 
-            Project project = tool.getProject();
+            Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
             if (project == null) {
                 sendErrorResponse(exchange, 503, "No project is currently open", "NO_PROJECT_OPEN");
                 return;
@@ -315,7 +315,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
                 return;
             }
 
-            Project project = tool.getProject();
+            Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
             if (project == null) {
                 sendErrorResponse(exchange, 503, "No project is currently open", "NO_PROJECT_OPEN");
                 return;
@@ -383,7 +383,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             boolean failIfModified = Boolean.parseBoolean(params.getOrDefault("fail_if_modified", "false"));
             boolean allowMerge = Boolean.parseBoolean(params.getOrDefault("allow_merge", "false"));
 
-            Project project = tool.getProject();
+            Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
             if (project == null) {
                 sendErrorResponse(exchange, 503, "No project is currently open", "NO_PROJECT_OPEN");
                 return;
@@ -480,7 +480,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             boolean allowMerge = Boolean.parseBoolean(params.getOrDefault("allow_merge", "false"));
             boolean continueOnError = Boolean.parseBoolean(params.getOrDefault("continue_on_error", "true"));
 
-            Project project = tool.getProject();
+            Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
             if (project == null) {
                 sendErrorResponse(exchange, 503, "No project is currently open", "NO_PROJECT_OPEN");
                 return;
@@ -553,7 +553,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
                 }
                 file = program.getDomainFile();
             } else {
-                Project project = tool.getProject();
+                Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
                 if (project == null) {
                     sendErrorResponse(exchange, 503, "No project is currently open", "NO_PROJECT_OPEN");
                     return;
@@ -706,7 +706,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             int offset = parseIntOrDefault(params.get("offset"), 0);
             int limit = parseIntOrDefault(params.get("limit"), 100);
 
-            Project project = tool.getProject();
+            Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
             if (project == null) {
                 sendErrorResponse(exchange, 503, "No project is currently open", "NO_PROJECT_OPEN");
                 return;
@@ -813,7 +813,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
 
     private Object getProjectRepository() {
         try {
-            Project project = tool.getProject();
+            Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
             if (project == null) {
                 return null;
             }
@@ -948,7 +948,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
             return program.getDomainFile();
         }
 
-        Project project = tool.getProject();
+        Project project = eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().project : tool.getProject();
         if (project == null) {
             throw new IllegalStateException("No project is currently open");
         }
@@ -999,7 +999,7 @@ public class ProjectManagementEndpoints extends AbstractEndpoint {
 
         if (isProgram) {
             // Check if program is open
-            ProgramManager programManager = tool.getService(ProgramManager.class);
+            ProgramManager programManager = tool == null ? null : tool.getService(ProgramManager.class);
             if (programManager != null) {
                 for (Program p : ProgramAccess.getOpenPrograms(tool)) {
                     if (p.getDomainFile().equals(file)) {

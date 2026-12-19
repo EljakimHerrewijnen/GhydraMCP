@@ -14,19 +14,25 @@ import java.util.concurrent.Executor;
 public final class ApiHttpServer extends HttpServer {
     private static final ThreadLocal<Boolean> allowGui = new ThreadLocal<>();
     private final HttpServer delegate;
+    private final eu.starsong.ghidra.workbench.WorkbenchRuntime runtime;
 
-    public ApiHttpServer(HttpServer delegate) { this.delegate = delegate; }
+    public ApiHttpServer(HttpServer delegate) { this(delegate, null); }
+    public ApiHttpServer(HttpServer delegate, eu.starsong.ghidra.workbench.WorkbenchRuntime runtime) { this.delegate = delegate; this.runtime = runtime; }
 
-    public static boolean allowsGuiChanges() { return Boolean.TRUE.equals(allowGui.get()); }
+    public static boolean allowsGuiChanges() { return eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().allowGuiEdits : Boolean.TRUE.equals(allowGui.get()); }
 
     private HttpContext scoped(HttpContext context) {
         context.getFilters().add(new Filter() {
             @Override public String description() { return "Isolate API GUI mutation permission per request"; }
             @Override public void doFilter(HttpExchange exchange, Chain chain) throws IOException {
                 try {
-                    allowGui.set(Boolean.parseBoolean(HttpUtil.parseQueryParams(exchange).getOrDefault("allowGui", "false")));
+                    if (runtime != null) runtime.authorize(exchange);
+                    allowGui.set(eu.starsong.ghidra.workbench.RequestContext.current() != null ? eu.starsong.ghidra.workbench.RequestContext.current().allowGuiEdits : Boolean.parseBoolean(HttpUtil.parseQueryParams(exchange).getOrDefault("allowGui", "false")));
                     chain.doFilter(exchange);
+                } catch (eu.starsong.ghidra.workbench.WorkbenchRuntime.Failure failure) {
+                    HttpUtil.sendErrorResponse(exchange, failure.status, failure.getMessage(), failure.code, delegate.getAddress().getPort());
                 } finally {
+                    if (runtime != null) runtime.releaseRequest();
                     allowGui.remove();
                 }
             }

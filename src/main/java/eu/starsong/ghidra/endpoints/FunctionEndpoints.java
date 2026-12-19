@@ -409,8 +409,75 @@ public class FunctionEndpoints extends AbstractEndpoint {
     }
 
     /**
-     * Handle PATCH requests to update a function using the RESTful endpoint
+     * Read or atomically update native function flags and calling convention.
      */
+    private void handleFunctionProperties(HttpExchange exchange, Function function) throws IOException {
+        String method = exchange.getRequestMethod();
+        if (!"GET".equals(method) && !"PATCH".equals(method)) {
+            sendErrorResponse(exchange, 405, "Use GET or PATCH for function properties", "METHOD_NOT_ALLOWED");
+            return;
+        }
+        if ("PATCH".equals(method)) {
+            Map<String, String> params = parseJsonPostParams(exchange);
+            if (params.isEmpty()) {
+                sendErrorResponse(exchange, 400, "No properties specified", "NO_CHANGES");
+                return;
+            }
+            try {
+                for (String key : params.keySet()) {
+                    if (!key.equals("external_entry_point") && !key.equals("variadic") &&
+                        !key.equals("calling_convention")) {
+                        throw new IllegalArgumentException("Unknown function property: " + key);
+                    }
+                }
+                Boolean entry = optionalBoolean(params, "external_entry_point");
+                Boolean variadic = optionalBoolean(params, "variadic");
+                Program program = function.getProgram();
+                String requestedConvention = params.get("calling_convention");
+                String convention = "default".equals(requestedConvention)
+                    ? program.getCompilerSpec().getDefaultCallingConvention().getName()
+                    : requestedConvention;
+                if (params.containsKey("calling_convention") &&
+                    (convention == null || convention.isBlank() ||
+                     program.getCompilerSpec().getCallingConvention(convention) == null)) {
+                    throw new IllegalArgumentException("Unknown calling convention: " + requestedConvention);
+                }
+                if (Boolean.TRUE.equals(entry) && function.isExternal()) {
+                    throw new IllegalArgumentException("An imported function cannot be a program entry point");
+                }
+                // Validate every property first, then commit all requested changes together.
+                TransactionHelper.executeInTransaction(program, "Set function properties", () -> {
+                    if (convention != null) function.setCallingConvention(convention);
+                    if (variadic != null) function.setVarArgs(variadic);
+                    if (entry != null) {
+                        if (entry) program.getSymbolTable().addExternalEntryPoint(function.getEntryPoint());
+                        else program.getSymbolTable().removeExternalEntryPoint(function.getEntryPoint());
+                    }
+                    return null;
+                });
+                if (decompilerCache != null) decompilerCache.invalidate(function.getEntryPoint());
+            } catch (IllegalArgumentException e) {
+                sendErrorResponse(exchange, 400, e.getMessage(), "INVALID_PARAMETER");
+                return;
+            } catch (Exception e) {
+                sendErrorResponse(exchange, 400, "Failed to set function properties: " + e.getMessage(), "PROPERTIES_FAILED");
+                return;
+            }
+        }
+        ResponseBuilder builder = new ResponseBuilder(exchange, port).success(true).result(buildFunctionInfo(function));
+        builder.addLink("self", "/functions/" + function.getEntryPoint() + "/properties");
+        sendJsonResponse(exchange, builder.build(), 200);
+    }
+
+    private static Boolean optionalBoolean(Map<String, String> params, String name) {
+        if (!params.containsKey(name)) return null;
+        String value = params.get(name);
+        if (!"true".equals(value) && !"false".equals(value)) {
+            throw new IllegalArgumentException(name + " must be true or false");
+        }
+        return Boolean.valueOf(value);
+    }
+
     private void handleUpdateFunctionRESTful(HttpExchange exchange, Function function) throws IOException {
         // Implementation similar to handleUpdateFunction but with RESTful response structure
         Program program = getCurrentProgram();
@@ -447,7 +514,11 @@ public class FunctionEndpoints extends AbstractEndpoint {
                 GhidraUtil.SignatureUpdateResult signatureResult = TransactionHelper.executeInTransaction(
                     program,
                     "Set function signature for " + function.getName(),
-                    () -> GhidraUtil.setFunctionSignatureDetailed(function, signature)
+                    () -> {
+                        GhidraUtil.SignatureUpdateResult result = GhidraUtil.setFunctionSignatureDetailed(function, signature);
+                        if (!result.isSuccess()) throw new IllegalArgumentException(result.getMessage());
+                        return result;
+                    }
                 );
 
                 if (!signatureResult.isSuccess()) {
@@ -840,7 +911,9 @@ public class FunctionEndpoints extends AbstractEndpoint {
             return;
         }
 
-        if (resource.equals("decompile")) {
+        if (resource.equals("properties")) {
+            handleFunctionProperties(exchange, function);
+        } else if (resource.equals("decompile")) {
             handleDecompileFunction(exchange, function);
         } else if (resource.equals("disassembly")) {
             handleDisassembleFunction(exchange, function);
@@ -1012,7 +1085,9 @@ public class FunctionEndpoints extends AbstractEndpoint {
         if (signature != null && !signature.isEmpty()) {
             try {
                 boolean success = TransactionHelper.executeInTransaction(program, "Set function signature for " + function.getName(), () -> {
-                    return GhidraUtil.setFunctionSignature(function, signature);
+                    GhidraUtil.SignatureUpdateResult result = GhidraUtil.setFunctionSignatureDetailed(function, signature);
+                    if (!result.isSuccess()) throw new IllegalArgumentException(result.getMessage());
+                    return true;
                 });
 
                 if (!success) {
@@ -2103,7 +2178,10 @@ public class FunctionEndpoints extends AbstractEndpoint {
         FunctionInfo.Builder builder = FunctionInfo.builder()
             .name(function.getName())
             .address(function.getEntryPoint().toString())
-            .signature(function.getSignature().getPrototypeString());
+            .signature(function.getSignature().getPrototypeString())
+            .isExternal(function.isExternal())
+            .externalEntryPoint(function.getProgram().getSymbolTable().isExternalEntryPoint(function.getEntryPoint()))
+            .variadic(function.hasVarArgs());
 
         // Add return type
         if (function.getReturnType() != null) {

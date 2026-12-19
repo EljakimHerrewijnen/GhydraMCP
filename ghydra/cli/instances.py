@@ -64,7 +64,7 @@ def discover(ctx, host, start_port, end_port):
 
     \b
     Examples:
-        ghydra instances discover --host 192.168.1.100
+        ghydra instances discover --host 192.0.2.1
         ghydra instances discover --start-port 8192 --end-port 8220
     """
     client = ctx.obj['client']
@@ -106,7 +106,7 @@ def register(ctx, port, url):
     \b
     Examples:
         ghydra instances register --port 8195
-        ghydra instances register --port 9000 --url http://192.168.1.100:9000
+        ghydra instances register --port 9000 --url http://192.0.2.1:9000
     """
     client = ctx.obj['client']
     formatter = ctx.obj['formatter']

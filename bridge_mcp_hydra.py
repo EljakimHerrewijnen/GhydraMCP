@@ -414,6 +414,12 @@ def format_function_info(response: dict, **kwargs) -> str:
         lines.append(f"Entry:    {fn.get('entryPoint')}")
     if fn.get("returnType"):
         lines.append(f"Returns:  {fn.get('returnType')}")
+    if "externalEntryPoint" in fn:
+        lines.append(f"External entry: {str(fn['externalEntryPoint']).lower()}")
+    if "variadic" in fn:
+        lines.append(f"Variadic: {str(fn['variadic']).lower()}")
+    if fn.get("callingConvention"):
+        lines.append(f"Calling convention: {fn['callingConvention']}")
 
     params = fn.get("parameters", [])
     if params:
@@ -1094,6 +1100,7 @@ def format_datatypes_list(response: dict, offset: int = 0, limit: int = 100, **k
 # ================= Formatter Registry & Decorator =================
 
 FORMATTERS = {
+    "functions_set_properties": format_save_result,
     "programs_save": format_save_result,
     "programs_saveall": format_save_result,
     "programs_current": format_save_result,
@@ -2528,7 +2535,7 @@ def functions_rename(old_name: str = None, address: str = None, new_name: str = 
 @mcp.tool()
 @text_output
 def functions_set_signature(name: str = None, address: str = None, signature: str = "", port: int = None) -> dict:
-    """Set function signature/prototype
+    """Set function signature/prototype, including the variadic flag from `...`.
 
     Args:
         name: Function name (mutually exclusive with address)
@@ -2562,6 +2569,36 @@ def functions_set_signature(name: str = None, address: str = None, signature: st
 
     response = safe_patch(port, endpoint, payload)
     return simplify_response(response)
+
+@mcp.tool()
+@text_output
+def functions_set_properties(name: str = None, address: str = None,
+                             external_entry_point: Optional[bool] = None,
+                             variadic: Optional[bool] = None,
+                             calling_convention: str = None, port: int = None) -> dict:
+    """Set function metadata atomically without changing its body, name or parameters.
+
+    Select exactly one of name/address. Omitted properties remain unchanged.
+    external_entry_point marks a native entry, not an imported/external function.
+    Set variadic to enable/disable `...` without rebuilding the signature.
+    calling_convention accepts a known convention or "default" for the compiler default.
+    Returns the updated properties as JSON; functions_get also reports them.
+    """
+    payload = {key: value for key, value in {
+        "external_entry_point": external_entry_point, "variadic": variadic,
+        "calling_convention": calling_convention,
+    }.items() if value is not None}
+    if bool(name) == bool(address) or not payload:
+        return {"success": False, "error": {"code": "INVALID_PARAMETER",
+                "message": "Select exactly one name/address and at least one property"}}
+    if any(value is not None and not isinstance(value, bool)
+           for value in (external_entry_point, variadic)):
+        return {"success": False, "error": {"code": "INVALID_PARAMETER",
+                "message": "external_entry_point and variadic must be booleans"}}
+    port = _get_instance_port(port)
+    endpoint = f"functions/{quote(address, safe='')}/properties" if address else \
+        f"functions/by-name/{quote(name, safe='')}/properties"
+    return simplify_response(safe_patch(port, endpoint, payload))
 
 @mcp.tool()
 @text_output
@@ -3217,7 +3254,7 @@ def create_folder(path: str, port: int = None) -> dict:
     """Create a folder in the current Ghidra project (with any missing parents).
 
     Args:
-        path: Project folder path to create, e.g. "/G980FXXS2ATD5"
+        path: Project folder path to create, e.g. "/samples"
         port: Specific Ghidra instance port (optional)
 
     Returns:
@@ -3250,7 +3287,7 @@ def create_program(name: str, language_id: str = "AARCH64:LE:64:v8A",
     subsequent ``ensure_memory_block`` / ``memory_write`` calls target it.
 
     Args:
-        name: Program/file name, e.g. "rom_fwbl1"
+        name: Program/file name, e.g. "sample.bin"
         language_id: Ghidra LanguageID (default "AARCH64:LE:64:v8A")
         folder: Project folder path (default "/", created if missing)
         compiler_spec_id: Compiler-spec id (optional; default = language default)
@@ -3287,11 +3324,65 @@ def create_program(name: str, language_id: str = "AARCH64:LE:64:v8A",
 
 @mcp.tool()
 @text_output
+def programs_import_pe(project: str, folder: str, name: str, bytes_base64: str,
+                       sha256: str, metadata: dict = None, port: int = None) -> dict:
+    """Save an already-extracted AArch64 PE32+ executable in the open project.
+
+    Uses Ghidra's PE loader at its preferred image base, verifies saved section
+    bytes, and seeds the entry function. Full auto-analysis is not run. Existing
+    matching imports are verified and reused; other existing programs are never
+    replaced. Does not open tabs or change GUI/API selection. Compressed blobs,
+    archives, firmware volumes, and ELF wrappers are not accepted.
+    """
+    payload = {"project": project, "folder": folder, "name": name,
+               "bytes": bytes_base64, "sha256": sha256}
+    if metadata is not None:
+        payload["metadata"] = metadata
+    return simplify_response(safe_post(_get_instance_port(port), "programs/import/pe", payload))
+
+
+@mcp.tool()
+@text_output
+def programs_relocate_pe(project: str, source: str, folder: str, name: str,
+                         file_id: str, sha256: str, bytes_base64: str = None,
+                         metadata: dict = None, port: int = None) -> dict:
+    """Move a saved managed PE program while retaining its file identity and analysis.
+
+    Requires the observed file ID and original PE SHA-256. Uses Ghidra-retained
+    original file bytes unless bytes_base64 is supplied. Rejects open
+    programs, changed identities, and occupied destinations. Verifies mapped
+    bytes before and after moving; never closes tabs or overwrites another file.
+    Metadata, when supplied, replaces the import record's metadata only.
+    """
+    payload = {"project": project, "source": source, "folder": folder, "name": name,
+               "file_id": file_id, "sha256": sha256}
+    if bytes_base64 is not None:
+        payload["bytes"] = bytes_base64
+    if metadata is not None:
+        payload["metadata"] = metadata
+    return simplify_response(safe_post(_get_instance_port(port), "programs/import/pe/relocate", payload))
+
+
+@mcp.tool()
+@text_output
+def project_prune_empty_folders(project: str, path: str, recursive: bool = False,
+                                port: int = None) -> dict:
+    """Remove an explicitly named empty project folder and optionally empty children.
+
+    Preserves every file and every occupied folder. Rejects the project root.
+    Does not open programs, change selection, or interact with GUI controls.
+    """
+    return simplify_response(safe_post(_get_instance_port(port), "project/folders/prune-empty",
+                                      {"project": project, "path": path, "recursive": recursive}))
+
+
+@mcp.tool()
+@text_output
 def delete_program(program_id: str, port: int = None) -> dict:
     """Delete a program from the current Ghidra project (closing it first if open).
 
     Args:
-        program_id: Program id "Project:/path", e.g. "Simson:/S20/G980F/G980FXXS2ATD5/rom_fwbl1"
+        program_id: Program id "Project:/path", e.g. "Example:/samples/sample.bin"
         port: Specific Ghidra instance port (optional)
 
     Returns:

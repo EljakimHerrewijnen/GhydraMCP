@@ -31,7 +31,7 @@ def main():
         *extra_jars,
     ])
     subprocess.run(["javac", "-cp", classpath, "-d", str(output),
-                    *(str(path) for path in sorted((repository / "tests/java").rglob("*.java")))],
+                    *(str(path) for path in sorted((repository / "tests/java/eu").rglob("*Checks.java")))],
                    cwd=repository, check=True)
     # Avoid loading user extensions or writing to the active installation's logs/settings.
     with tempfile.TemporaryDirectory(prefix="ghydra-test-settings-") as settings:
@@ -42,6 +42,7 @@ def main():
                                  "eu.starsong.ghidra.util.ProgramAccessChecks",
                                  "eu.starsong.ghidra.util.ProgramDatabaseChecks",
                                  "eu.starsong.ghidra.util.ProgramHttpChecks",
+                                 "eu.starsong.ghidra.util.FunctionAnnotationChecks",
                                  "eu.starsong.ghidra.util.TransactionChecks",
                                  "eu.starsong.ghidra.util.CheckinChecks",
                                  "eu.starsong.ghidra.util.DecompilerChecks",

@@ -7,7 +7,7 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Builder for standardized API responses (following GHIDRA_HTTP_API.md v1).
+ * Builder for standardized API responses (following GHIDRA_HTTP_API.md).
  * This should be used by endpoint handlers to construct responses.
  */
 public class ResponseBuilder {

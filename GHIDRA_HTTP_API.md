@@ -1,4 +1,4 @@
-# GhydraMCP Ghidra Plugin HTTP API v2
+# GhydraMCP HTTP API
 
 ## Overview
 
@@ -156,8 +156,9 @@ Returns the version of the running Ghidra plugin and its API. Essential for comp
   "instance": "http://localhost:8192",
   "success": true,
   "result": {
-    "plugin_version": "v2.0.0", // Example plugin build version
-    "api_version": 2            // Ordinal API version
+    "plugin_version": "v2.3.0",
+    "api_version": 2020,
+    "backend_build": "development"
   },
   "_links": {
     "self": { "href": "/plugin-version" },
@@ -246,7 +247,7 @@ Returns the server's currently supported sync and automation features. This is i
   "instance": "http://localhost:8192",
   "success": true,
   "result": {
-    "serverVersion": "v2.2.0",
+    "serverVersion": "development",
     "programLoaded": true,
     "features": {
       "ensure_memory_block": true,
@@ -255,7 +256,10 @@ Returns the server's currently supported sync and automation features. This is i
       "variable_ids": true,
       "variable_mutation_by_id": true,
       "address_targeted_function_writes": true,
-      "run_batch": true
+      "run_batch": true,
+      "project_json_documents": true,
+      "saved_binary_import": true,
+      "elf_language_override": true
     },
     "supportedBatchOperations": [
       "ensure_memory_block",
@@ -270,6 +274,65 @@ Returns the server's currently supported sync and automation features. This is i
   }
 }
 ```
+
+### Saved firmware imports and explicit ELF languages
+
+`project_json_documents` advertises revision-checked `GET /project/documents`
+and `PUT /project/documents`. `saved_binary_import` advertises saved
+`GET /programs/import` records and `POST /programs/import` staged binary imports.
+These routes work with an open project independently of the currently selected
+Program. Imports remain closed and are not automatically analyzed.
+
+For ELF requests, an optional `descriptor.language_override` string selects a
+specific compatible native Ghidra language instead of the loader's first
+preferred opinion. The client must require `features.elf_language_override`
+before sending it. For example, a prepared Cortex-M ELF descriptor includes:
+
+```json
+{
+  "format": "elf",
+  "language": "ARM:LE:32:Cortex",
+  "language_override": "ARM:LE:32:Cortex",
+  "image": {
+    "language": "ARM:LE:32:Cortex",
+    "elf_class": 1,
+    "elf_machine": 40
+  }
+}
+```
+
+This is a descriptor fragment; the ordinary image, source identity, runtime,
+context, bytes and fingerprint fields are still required. The server parses the
+actual ELF header and validates machine, class and little-endian encoding
+against the requested language's processor, size and endian setting. This
+option supports the existing little-endian ARM32/AArch64 executable/shared-object
+contract. All three language fields must agree. A nonexistent or incompatible
+language, inconsistent header metadata, or an override on raw input is rejected
+before publication.
+
+Cortex-M's native `ARM:LE:32:Cortex` processor specification supplies Thumb
+context; no instruction patch or fake ARM entry point is used. Its ELF load
+specification uses that language's actual default compiler specification, with
+an explicit compatible specification when standard ELF opinions omit Cortex-M.
+Without `language_override`, raw and ELF language selection behave as before.
+Existing source/mapping fingerprints are unchanged unless clients opt into the
+new descriptor field.
+
+The integration test generates raw and ELF samples in a disposable SDK copy
+and imports them into a temporary project. Run it with the following command.
+
+```sh
+python3 tests/run_binary_loader_integration.py \
+  --ghidra-home /path/to/ghidra_11.4.2_PUBLIC --java-home /path/to/jdk-21 \
+  --extension-zip /tmp/GhydraMCP-cortex-import-11.4.2.zip
+```
+
+The resulting extension preserves the current loader/backend JAR separation.
+JSON document DomainObject and ContentHandler classes reside in the stable
+loader JAR so Ghidra can discover them. Upgrade an older installation with the
+**complete extension ZIP and restart Ghidra**; backend-only hot reload cannot
+install these new stable classes. Updating source files does not update the
+running service. After restart, verify all three capabilities before importing.
 
 ## Resource Types
 
@@ -484,9 +547,9 @@ Saving uses the database directly without GUI dialogs or version-control checkin
 - **`POST /programs`**: Create a new, **empty** program in the project and (by default) open it for API work in the background. Useful for building up a synthetic memory map with `POST /memory/blocks` + memory writes, without importing a binary file. Request body:
   ```json
   {
-    "name": "rom_fwbl1",          // required — program/file name
+    "name": "sample.bin",          // required — program/file name
     "languageId": "AARCH64:LE:64:v8A", // optional — default "AARCH64:LE:64:v8A"
-    "folder": "/G980FXXS2ATD5",    // optional — default "/"; created if missing
+    "folder": "/samples",         // optional — default "/"; created if missing
     "compilerSpecId": "default",   // optional — default = language default
     "open": true,                   // optional — load + select API target (default true)
     "activate": false               // optional — also select GUI tab (default false)
@@ -494,7 +557,7 @@ Saving uses the database directly without GUI dialogs or version-control checkin
   ```
   Returns `201 Created` with `{ programId, name, path, languageId, compilerSpecId, open, activated }`. Errors: `400 MISSING_PARAMETER` (no name), `400 UNKNOWN_LANGUAGE`, `409 ALREADY_EXISTS`, `503 NO_PROJECT_OPEN`. `POST /programs/copy` also accepts `activate: false` when `open: true` is requested.
 
-- **`POST /folders`**: Create a folder in the current project, creating any missing parents. Request body `{ "path": "/G980FXXS2ATD5" }`. Returns `201 Created` with `{ path, name }`.
+- **`POST /folders`**: Create a folder in the current project, creating any missing parents. Request body `{ "path": "/samples" }`. Returns `201 Created` with `{ path, name }`.
 
 ### 3. Current Location
 
@@ -598,6 +661,8 @@ Represents functions within the current program.
       - Parameter 0 → name `input`, type `some_struct`
       - Parameter 1 → name `check_empty`, type `bool`
     - Signature failures return the parser or type-system rejection reason when available.
+    - A trailing `...` sets the variadic flag; a fixed prototype clears it. Omitting a
+      calling convention preserves the function's existing convention.
   - `comment`: Set/update the function's primary comment.
   ```json
   // Example PATCH payload — rename and retype a function in one request
@@ -623,6 +688,26 @@ Represents functions within the current program.
   }
   ```
 - **`DELETE /functions/{address}`**: Delete the function definition at the specified address.
+
+- **`GET /functions/{address}/properties`** and **`PATCH /functions/{address}/properties`**:
+  Read or update function properties. The same routes support
+  `/functions/by-name/{name}/properties`. PATCH accepts one or more of:
+  - `external_entry_point` (boolean): add or remove the native program entry-point flag.
+    This is distinct from `isExternal`, which identifies imported functions.
+  - `variadic` (boolean): set or clear the function's `...` flag.
+  - `calling_convention` (string): a convention supported by the program's compiler
+    specification, or `default` to select its default convention.
+
+  Omitted properties are preserved, and all supplied properties are validated before
+  applying them in one transaction. Normal GUI-edit and analysis-busy guards apply.
+  The response contains function details, including `externalEntryPoint`, `variadic`,
+  and `callingConvention`; these fields are also returned by normal function queries.
+  The MCP equivalent is `functions_set_properties(address="0x401000",
+  external_entry_point=True, variadic=True, calling_convention="default", port=8192)`.
+  Supply either `address` or `name`. For example:
+  ```json
+  {"external_entry_point": true, "variadic": false, "calling_convention": "default"}
+  ```
 
 - **`GET /functions/at?address={addr}`** and **`GET /functions/at/{addr}`**: Convenience look-up that returns the function that starts at or contains the given address. Useful when you only have an interior address (e.g., instruction site) and want the owning function.
   ```json
@@ -1455,7 +1540,7 @@ Provides raw memory access.
   ```
 
 - **`POST /memory/map`**: Compatibility alias for `POST /memory/blocks` with the same request and response shape.
-- **`DELETE /memory/blocks/{identifier}`**: Delete a memory block by start address (e.g. `0x41392000`) or by block name.
+- **`DELETE /memory/blocks/{identifier}`**: Delete a memory block by start address (e.g. `0x10000000`) or by block name.
   ```json
   // Example Response
   {
@@ -1463,8 +1548,8 @@ Provides raw memory access.
     "result": {
       "deleted": true,
       "name": "test_block",
-      "start": "41392000",
-      "end": "413923ff",
+      "start": "10000000",
+      "end": "100003ff",
       "size": 1024
     }
   }
@@ -1772,3 +1857,55 @@ Aggregated endpoints designed exclusively to hand an LLM the complete "neighborh
 - **Pagination & Filtering**: Essential for handling potentially large datasets (symbols, functions, xrefs, disassembly).
 - **Clear Error Reporting**: `success: false` and the `error` object provide actionable feedback.
 - **No Injected Summaries**: The API should return raw or structured Ghidra data, leaving interpretation and summarization to the AI agent.
+
+## Extracted PE imports
+
+`POST /programs/import/pe` imports an extracted AArch64 PE32+ executable into the
+open project without opening GUI tabs or changing the selected program. The
+`saved_pe_import` capability identifies availability. MCP exposes this as
+`programs_import_pe` (reconnect the Python bridge after installing a new tool).
+
+Required JSON fields are `project` (expected project name), `folder` (absolute
+project folder), `name`, `bytes` (base64 of the complete extracted PE file), and
+`sha256`. Optional `metadata` is stored with the import's provenance. The MCP
+argument for the payload is `bytes_base64`.
+
+The native PE loader uses the preferred image base. Headers, section bytes,
+permissions, and the entrypoint are checked, including after saving and reopening
+the program. An entry function is seeded; full automatic analysis is not run.
+The response includes `program_id`, `sha256`, `status` (`created` or `unchanged`),
+`mapped_bytes_verified`, and the recorded metadata. Existing matching imports are
+verified and reused. Conflicting or unmanaged programs are preserved with HTTP
+409; there is no overwrite option. Invalid hashes, non-PE input, and unsupported
+architectures return HTTP 400. Archives, compressed volumes, and ELF wrappers
+must be extracted before calling this endpoint. The API does not infer runtime
+load addresses or UEFI protocol relationships.
+
+`tests/run_pe_import_integration.py` tests real supplied PE fixtures in a disposable
+project, including reruns, hash/format rejection, and conflict preservation.
+
+### Relocate a saved PE program
+
+`POST /programs/import/pe/relocate` accepts `project`, `source` (absolute project
+file path), destination `folder`, unchanged `name`, observed `file_id`, expected
+`sha256`, and optional replacement `metadata`. Optional original PE `bytes`
+(base64) override the original input retained in Ghidra. Without that field, the
+endpoint reads the single original FileBytes record and verifies its SHA-256.
+
+The endpoint verifies mapped bytes, moves the existing domain file, updates its
+import provenance, saves, and verifies it again. File identity and user analysis
+are preserved. Open/modified programs and destination conflicts return 409;
+malformed paths, hashes, and PE data return 400. A repeated request whose source
+has already moved verifies the matching destination file ID. Failures after a
+move can leave the file at its destination; inspect before explicitly resuming.
+No automatic mutation retries, program selection, or GUI changes are performed.
+The bridge exposes this as `programs_relocate_pe`.
+
+### Prune empty project folders
+
+`POST /project/folders/prune-empty` accepts the expected `project`, an absolute
+`path` other than `/`, and optional `recursive` (default false). It removes only
+empty folders, returning their paths in `removed`. Files and occupied folders are
+preserved. Missing folders are a successful no-op. The bridge exposes
+`project_prune_empty_folders`; capability `prune_empty_project_folders` advertises
+support. PE relocation is advertised as `saved_pe_relocation`.

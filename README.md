@@ -6,126 +6,29 @@
 [![GitHub contributors](https://img.shields.io/github/contributors/starsong-consulting/GhydraMCP)](https://github.com/starsong-consulting/GhydraMCP/graphs/contributors)
 [![Build Status](https://github.com/starsong-consulting/GhydraMCP/actions/workflows/build.yml/badge.svg)](https://github.com/starsong-consulting/GhydraMCP/actions/workflows/build.yml)
 
-# GhydraMCP v2.2.0
+# GhydraMCP
 
-GhydraMCP is a powerful bridge between [Ghidra](https://ghidra-sre.org/) and AI assistants that enables comprehensive AI-assisted reverse engineering through the [Model Context Protocol (MCP)](https://github.com/modelcontextprotocol/mcp).
+GhydraMCP connects [Ghidra](https://ghidra-sre.org/) to command-line tools and [MCP](https://github.com/modelcontextprotocol/mcp) clients.
 
 ![GhydraMCP logo](https://github.com/user-attachments/assets/86b9b2de-767c-4ed5-b082-510b8109f00f)
 
 ## Overview
 
-> **Note:** The MCP bridge (`bridge_mcp_hydra.py`) is being deprecated in favor of the CLI tool (`ghydra`). The CLI provides the same capabilities with better output formatting, `--json` mode for scripting and AI tool use, and doesn't require an MCP-capable client. The bridge will continue to work but is no longer the recommended integration path.
+The Ghidra plugin exposes an [HTTP API](GHIDRA_HTTP_API.md) for browsing projects,
+decompiling functions, editing programs and saving changes. Each CodeBrowser
+instance has its own port and API program selection.
 
-GhydraMCP v2.2.0 integrates four key components:
+- Use [`ghydra`](#cli-tool) to work from a terminal or script.
+- Existing [MCP clients](#client-setup) can use the deprecated Python bridge over stdio.
+- See the [workbench API](WORKBENCH_API.md) for headless operation and repository contexts.
 
-1. **Modular Ghidra Plugin**: Exposes Ghidra's powerful reverse engineering capabilities through a HATEOAS-driven REST API
-2. **CLI Tool (`ghydra`)**: A standalone command-line interface for direct interaction with Ghidra — human-readable tables, `--json` mode for AI tool use and scripting
-3. **MCP Bridge** *(deprecated)*: A Python script that translates MCP requests into API calls
-4. **Multi-instance Architecture**: Connect multiple Ghidra instances to analyze different binaries simultaneously
-
-This architecture enables AI assistants like Claude to seamlessly:
-- Decompile and analyze binary code with customizable output formats
-- Map program structures, function relationships, and complex data types
-- Perform advanced binary analysis (cross-references, call graphs, data flow, etc.)
-- Make precise modifications to the analysis (rename, annotate, create/delete/modify data, etc.)
-- Read memory directly and manipulate binary at a low level
-- Navigate resources through discoverable HATEOAS links
-
-GhydraMCP is based on [GhidraMCP by Laurie Wired](https://github.com/LaurieWired/GhidraMCP/) but has evolved into a comprehensive reverse engineering platform with enhanced multi-instance support, extensive data manipulation capabilities, and a robust HATEOAS-compliant API architecture.
-
-# Features
-
-GhydraMCP version 2.2.0 provides a comprehensive set of reverse engineering capabilities to AI assistants through its HATEOAS-driven API:
-
-## Advanced Program Analysis
-
-- **Enhanced Decompilation**:
-  - Convert binary functions to readable C code
-  - Toggle between clean C-like pseudocode and raw decompiler output
-  - Show/hide syntax trees for detailed analysis
-  - Multiple simplification styles for different analysis approaches
-
-- **Comprehensive Static Analysis**:
-  - Cross-reference analysis (find callers and callees)
-  - Complete call graph generation and traversal
-  - Data flow analysis with variable tracking
-  - Type propagation and reconstruction
-  - Function relationship mapping
-
-- **Memory Operations**:
-  - Direct memory reading with hex and raw byte representation
-  - Address space navigation and mapping
-  - Memory segment analysis
-
-- **Symbol Management**:
-  - View and analyze imports and exports
-  - Identify library functions and dependencies
-  - Symbol table exploration and manipulation
-  - Namespace hierarchy visualization
-
-## Interactive Reverse Engineering
-
-- **Code Understanding**:
-  - Explore function code with rich context
-  - Analyze data structures and complex types
-  - View disassembly with linking to decompiled code
-  - Examine function prototypes and signatures
-
-- **Comprehensive Annotation**:
-  - Rename functions, variables, and data
-  - Add multiple comment types (EOL, plate, pre/post)
-  - Create and modify data types
-  - Set and update function signatures and prototypes
-
-## Complete Data Manipulation
-
-- **Data Creation and Management**:
-  - Create new data items with specified types
-  - Delete existing data items
-  - Rename data items with proper scope handling
-  - Set and update data types for existing items
-  - Combined rename and retype operations
-  - Type definition management
-
-- **Function Manipulation**:
-  - Rename functions with proper scoping
-  - Update function signatures with parameter information
-  - Modify local variable names and types
-  - Set function return types
-
-## Multi-instance and Project Management
-
-- **Multi-instance Support**:
-  - Run multiple Ghidra instances simultaneously on ports 8192-8447 (256 port range)
-  - Analyze different binaries in parallel
-  - Connect to specific instances using port numbers
-  - Auto-discovery of running Ghidra instances
-  - Instance metadata with project and file information
-  - Plugin version and API checking for compatibility
-
-- **Project Management**:
-  - Get current project information (name, location, file counts)
-  - List all files in a project with filtering
-  - Silently load project programs for API work while keeping the GUI selection independent
-  - Save one or all open programs without dialogs
-  - Navigate project folder hierarchy
-  - API program selection independent of GUI tabs
-
-## Program Navigation and Discovery
-
-- List and search functions, classes, and namespaces
-- View memory segments and layout
-- Search by name, pattern, or signature
-- Resource discovery through HATEOAS links
-- Pagination for handling large result sets
-- Filtering capabilities across all resources
+GhydraMCP is based on [GhidraMCP by Laurie Wired](https://github.com/LaurieWired/GhidraMCP/).
 
 # Installation
 
 ## Prerequisites
 - Install [Ghidra](https://ghidra-sre.org)
-- Python3
-- MCP [SDK](https://github.com/modelcontextprotocol/python-sdk)
+- Python 3.11 or later for the CLI and bridge
 
 ## Ghidra
 First, download the latest [release](https://github.com/starsong-consulting/GhydraMCP/releases) from this repository. The `GhydraMCP-Complete-vX.Y.Z.zip` artifact contains the zipped Ghidra plugin and the Python MCP bridge. Unpack the outer archive, then add the plugin to Ghidra:
@@ -150,7 +53,7 @@ https://github.com/user-attachments/assets/75f0c176-6da1-48dc-ad96-c182eb4648c3
 
 ## Updating without restarting Ghidra
 
-Install this loader version and restart Ghidra once. Also reconnect your MCP client to the updated `bridge_mcp_hydra.py` so its three new tools are registered. Subsequent compatible Java backend updates keep Ghidra, its HTTP ports, and the MCP connection running:
+After installing the loader and restarting Ghidra, you can update a compatible backend while keeping the HTTP ports and MCP connection open.
 
 ```python
 plugin_update_status(port=8192)
@@ -203,23 +106,15 @@ ghydra memory read --address 0x401000 --length 64
 ghydra --json functions list | jq '.result[].name'
 ```
 
-All commands support `--host`, `--port`, `--json`, and `--no-color` flags. See [GHYDRA_CLI.md](GHYDRA_CLI.md) for the full reference.
+Place global options such as `--host`, `--port`, `--json`, and `--no-color` before
+the command group. Use `ghydra --help` to list groups and `ghydra project --help`
+to see the commands in a group. Connection defaults come from
+`~/.ghydra/config.json`. Set `GHYDRA_HOST` or `GHYDRA_PORT` to override them.
 
-## MCP Clients
+## MCP tools
 
-GhydraMCP works with any MCP-compatible client using **stdio transport**. It has been tested and confirmed working with:
-
-- **Claude Desktop** - Anthropic's official desktop application
-- **Claude Code** - Anthropic's VS Code extension and CLI tool
-- **Cline** - Popular VS Code extension for AI-assisted coding
-
-See the [Client Setup](#client-setup) section below for detailed configuration instructions for each client.
-
-## API Reference (Updated for v2.3.0)
-
-### Available Tools
-
-GhydraMCP v2.3.0 organizes tools into logical namespaces for better discoverability and organization:
+The following groups cover common workflows. Use your MCP client's tool list
+for the full set of available tools and their input schemas.
 
 **Instance Management** (`instances_*`):
 - `instances_list`: List active Ghidra instances (auto-discovers on default host) - **use this first**
@@ -237,6 +132,7 @@ GhydraMCP v2.3.0 organizes tools into logical namespaces for better discoverabil
 - `functions_create`: Create function at address (params: address, port [optional])
 - `functions_rename`: Rename a function (params: old_name or address, new_name, port [optional])
 - `functions_set_signature`: Update function prototype (params: name or address, signature, port [optional])
+- `functions_set_properties` updates the entry-point flag, variadic flag or calling convention by name or address.
 - `functions_get_variables`: Get function variables (params: name or address, port [optional])
 - `functions_get_callers`: List functions that call this function (params: name or address, offset, limit, port [optional])
 - `functions_get_callees`: List functions called by this function (params: name or address, offset, limit, port [optional])
@@ -413,340 +309,33 @@ client.use_tool("ghydra", "project_list_files", {"folder": "/", "recursive": Tru
 client.use_tool("ghydra", "project_open_file", {"path": "/malware_samples/sample2.exe"})
 ```
 
-## Client Setup
+## Client setup
 
-GhydraMCP works with any MCP-compatible client. Below are configuration examples for popular AI coding assistants.
-
-### Installation Methods
-
-#### Recommended: Local Installation from Release
-
-Download the latest [release](https://github.com/starsong-consulting/GhydraMCP/releases) to ensure the bridge and plugin versions are in sync.
+Configure a stdio server in your MCP client. Use the bridge from the same
+release as the installed plugin. For a checkout installed with
+`python -m pip install -e .`, set the command to the absolute path of the
+virtual environment’s `ghydramcp` executable. To run the standalone script
+with `uv`, use the following configuration and replace the example path.
 
 ```json
 {
   "mcpServers": {
     "ghydra": {
       "command": "uv",
-      "args": [
-        "run",
-        "/ABSOLUTE_PATH_TO/bridge_mcp_hydra.py"
-      ],
-      "env": {
-        "GHIDRA_HYDRA_HOST": "localhost"
-      }
+      "args": ["run", "/path/to/bridge_mcp_hydra.py"],
+      "env": {"GHIDRA_HYDRA_HOST": "localhost"}
     }
   }
 }
 ```
 
-Replace `/ABSOLUTE_PATH_TO/` with the actual path to your `bridge_mcp_hydra.py` file.
+Reconnect the client and run `instances_list`. If multiple CodeBrowsers are
+open, use `instances_use` to select the intended port before editing a program.
 
-> **Note:** You can also use `python` instead of `uv run`, but then you'll need to manually install the requirements first with `pip install mcp requests`.
+## Testing
 
-#### Alternative: Direct from Repository with uvx
-
-If you want to use the latest development version, you can run directly from the GitHub repository:
-
-```json
-{
-  "mcpServers": {
-    "ghydra": {
-      "command": "uvx",
-      "args": [
-        "--from",
-        "git+https://github.com/starsong-consulting/GhydraMCP",
-        "ghydramcp"
-      ],
-      "env": {
-        "GHIDRA_HYDRA_HOST": "localhost"
-      }
-    }
-  }
-}
-```
-
-> **Warning:** This method may pull a bridge version that's out of sync with your installed plugin. Only use this if you're tracking the latest development branch.
-
-### Claude Desktop Configuration
-
-Add your chosen configuration method to your Claude Desktop configuration file:
-- **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
-
-### Claude Code Configuration
-
-Claude Code automatically discovers MCP servers configured in Claude Desktop. If you've set up the configuration above, Claude Code will have access to GhydraMCP tools immediately.
-
-Alternatively, you can configure Claude Code separately by adding the same configuration to the MCP settings in Claude Code's configuration.
-
-### Cline Configuration
-
-Cline (VS Code extension) uses a separate configuration file. To set up GhydraMCP with Cline:
-
-1. Open VS Code with Cline installed
-2. Click the "MCP Servers" icon in Cline's interface
-3. Select the "Configure" tab
-4. Click "Configure MCP Servers" to edit `cline_mcp_settings.json`
-5. Add the following configuration:
-
-```json
-{
-  "mcpServers": {
-    "ghydra": {
-      "command": "uv",
-      "args": [
-        "run",
-        "/ABSOLUTE_PATH_TO/bridge_mcp_hydra.py"
-      ],
-      "env": {
-        "GHIDRA_HYDRA_HOST": "localhost"
-      },
-      "disabled": false
-    }
-  }
-}
-```
-
-If you prefer to use `python3` directly instead of `uv`:
-
-```json
-{
-  "mcpServers": {
-    "ghydra": {
-      "command": "python3",
-      "args": [
-        "/ABSOLUTE_PATH_TO/bridge_mcp_hydra.py"
-      ],
-      "env": {
-        "GHIDRA_HYDRA_HOST": "localhost"
-      },
-      "disabled": false
-    }
-  }
-}
-```
-
-> **Important:** Replace `/ABSOLUTE_PATH_TO/` with the actual absolute path to your `bridge_mcp_hydra.py` file. For example:
-> - **Linux/macOS**: `/home/username/GhydraMCP/bridge_mcp_hydra.py`
-> - **Windows**: `C:\\Users\\username\\GhydraMCP\\bridge_mcp_hydra.py`
-
-After saving the configuration, restart Cline to load the GhydraMCP server.
-
-### 5ire Configuration
-1. Tool Key: ghydra
-2. Name: GhydraMCP
-3. Command: `uv run /ABSOLUTE_PATH_TO/bridge_mcp_hydra.py`
-
-## Example Session
-
-Below is an example of how an AI assistant might interact with Ghidra using GhydraMCP v2.2.0:
-
-**User:**
-```
-Analyze the main function in the binary and identify any data structures being used.
-```
-
-**Assistant:**
-```
-I'll analyze the binary for you. Let me start by checking available Ghidra instances.
-
-[Uses instances_list]
-Found Ghidra instance on port 8192 analyzing "malware_sample.exe".
-
-[Uses instances_use with port 8192]
-Set instance 8192 as current working instance.
-
-[Uses functions_decompile with name "main"]
-Here's the decompiled main function:
-
-void main(void) {
-  NetworkPacket *packet;
-  int status;
-
-  packet = (NetworkPacket *)malloc(0x20);
-  packet->header = 0x1234;
-  packet->data_ptr = allocate_buffer(0x100);
-  status = process_packet(packet);
-  ...
-}
-
-I can see this code uses a "NetworkPacket" structure. Let me check if it's already defined.
-
-[Uses structs_get with name "NetworkPacket"]
-The struct doesn't exist yet. Let me create it based on the decompiled code.
-
-[Uses structs_create with name "NetworkPacket", category "/network"]
-Created NetworkPacket struct.
-
-[Uses structs_add_field for each field]
-Added fields:
-- header (dword at offset 0)
-- data_ptr (pointer at offset 4)
-- size (dword at offset 8)
-- status (dword at offset 12)
-
-[Uses data_list_strings with filter "Error"]
-I also found several error strings that suggest this binary handles network communications with error checking.
-
-The main function appears to be the entry point for a network packet processing routine that allocates and processes data structures for network communication.
-```
-
-**User:**
-```
-What other binaries are in this project? Can you open one and compare its structure to this one?
-```
-
-**Assistant:**
-```
-Let me check what other files are in the current project.
-
-[Uses project_info]
-Current project: "MalwareAnalysis" at /home/user/ghidra_projects/MalwareAnalysis
-Contains 15 files across 3 folders.
-
-[Uses project_list_files with folder "/" and recursive True]
-Found these binaries in the project:
-- /malware_samples/sample1.exe (currently open)
-- /malware_samples/sample2.exe
-- /malware_samples/sample3.dll
-- /clean_samples/notepad.exe
-
-Let me open sample2.exe for comparison.
-
-[Uses project_open_file with path "/malware_samples/sample2.exe"]
-Selected sample2.exe for API work in the existing instance; the GUI tab is unchanged.
-
-[Uses functions_list]
-sample2.exe has a similar structure with 342 functions. Let me compare the main functions...
-```
-
-**User:**
-```
-Can you trace where process_packet is called from and show me the call graph?
-```
-
-**Assistant:**
-```
-I'll trace the call relationships for process_packet.
-
-[Uses xrefs_list with to_addr for process_packet]
-Found 3 callers of process_packet:
-- main at 0x401000
-- worker_thread at 0x401200
-- handle_request at 0x401450
-
-[Uses analysis_get_callgraph with name "process_packet", max_depth 3]
-Here's the call graph starting from process_packet:
-
-process_packet (0x401100)
-├── validate_header (0x401150)
-│   └── check_magic (0x401180)
-├── parse_data (0x4011A0)
-│   ├── extract_field (0x4011D0)
-│   └── validate_checksum (0x4011E0)
-└── send_response (0x401220)
-    └── network_send (0x401250)
-
-This shows process_packet coordinates validation, parsing, and response transmission.
-```
-
-# JSON Communication
-
-GhydraMCP uses structured JSON for all communication between the Python bridge and Java plugin. This ensures consistent and reliable data exchange.
-
-## API Architecture
-
-GhydraMCP v2.2.0 implements a comprehensive HATEOAS-driven REST API that follows hypermedia design principles:
-
-### Core API Design
-
-- **HATEOAS Architecture**: Each response includes navigational links for resource discovery
-- **Versioned Endpoints**: All requests verified against API version for compatibility
-- **Structured Responses**: Standardized JSON format with consistent field naming
-- **Proper HTTP Methods**: GET for retrieval, POST for creation, PATCH for updates, DELETE for removal
-- **Appropriate Status Codes**: Uses standard HTTP status codes for clear error handling
-
-### Response Format
-
-All responses follow this HATEOAS-driven format:
-
-```json
-{
-  "id": "req-123",
-  "instance": "http://localhost:8192",
-  "success": true,
-  "result": "...",
-  "timestamp": 1712159482123,
-  "_links": {
-    "self": {"href": "/endpoint/current"},
-    "related": [
-      {"href": "/endpoint/related1", "name": "Related Resource 1"},
-      {"href": "/endpoint/related2", "name": "Related Resource 2"}
-    ]
-  }
-}
-```
-
-For list responses, pagination information is included:
-
-```json
-{
-  "id": "req-123",
-  "instance": "http://localhost:8192",
-  "success": true,
-  "result": [ ... objects ... ],
-  "size": 150,
-  "offset": 0,
-  "limit": 50,
-  "_links": {
-    "self": { "href": "/functions?offset=0&limit=50" },
-    "next": { "href": "/functions?offset=50&limit=50" },
-    "prev": { "href": "/functions?offset=0&limit=50" }
-  }
-}
-```
-
-Error responses include detailed information:
-
-```json
-{
-  "id": "req-123",
-  "instance": "http://localhost:8192",
-  "success": false,
-  "error": {
-    "code": "RESOURCE_NOT_FOUND",
-    "message": "Function 'main' not found in current program"
-  },
-  "status_code": 404,
-  "timestamp": 1712159482123,
-  "_links": {
-    "self": {"href": "/functions/main"}
-  }
-}
-```
-
-This HATEOAS approach enables resource discovery and self-documenting APIs, making integration and exploration significantly easier.
-
-# Testing
-
-GhydraMCP includes comprehensive test suites for both the HTTP API and MCP bridge. See [TESTING.md](TESTING.md) for details on running the tests.
-
-## HTTP API Tests
-
-Tests the HTTP endpoints exposed by the Java plugin:
-- Response format and structure
-- JSON structure consistency
-- Required fields in responses
-- Error handling
-
-## MCP Bridge Tests
-
-Tests the MCP bridge functionality:
-- MCP protocol communication
-- Tool availability and structure
-- Response format and structure
-- JSON structure consistency
+[TESTING.md](TESTING.md) covers offline Python checks, disposable Ghidra projects,
+backend reloads, binary imports and the workbench integration suite.
 
 # Building from Source
 

@@ -205,10 +205,12 @@ public class BackendReloadChecks {
             for (JarEntry entry : Collections.list(loader.entries())) {
                 if (!entry.getName().endsWith(".class")) continue;
                 assertTrue(entry.getName(), entry.getName().startsWith("eu/starsong/ghidra/reload/") ||
+                    entry.getName().startsWith("eu/starsong/ghidra/documents/") ||
                     entry.getName().startsWith("eu/starsong/ghidra/GhydraMCPPlugin"));
             }
             for (JarEntry entry : Collections.list(backend.entries())) {
                 assertFalse(entry.getName(), entry.getName().startsWith("eu/starsong/ghidra/reload/"));
+                assertFalse(entry.getName(), entry.getName().startsWith("eu/starsong/ghidra/documents/"));
                 assertFalse(entry.getName(), entry.getName().startsWith("eu/starsong/ghidra/GhydraMCPPlugin"));
             }
         }

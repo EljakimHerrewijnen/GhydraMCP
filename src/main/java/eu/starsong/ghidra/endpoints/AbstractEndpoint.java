@@ -112,6 +112,7 @@ public abstract class AbstractEndpoint implements GhidraJsonEndpoint {
     
     // Resolve the API target first; GUI tab changes must not redirect API mutations.
     protected Program getCurrentProgram() {
+        if (eu.starsong.ghidra.workbench.RequestContext.current() != null) return eu.starsong.ghidra.workbench.RequestContext.program();
         try {
             PluginTool tool = getTool();
             if (tool != null) {

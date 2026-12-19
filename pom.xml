@@ -22,10 +22,13 @@
     <ghidra.utility.jar>${project.basedir}/lib/Utility.jar</ghidra.utility.jar>
     <ghidra.base.jar>${project.basedir}/lib/Base.jar</ghidra.base.jar>
     <ghidra.db.jar>${project.basedir}/lib/DB.jar</ghidra.db.jar>
+    <ghidra.filesystem.jar>${project.basedir}/lib/FileSystem.jar</ghidra.filesystem.jar>
+    <ghidra.gui.jar>${project.basedir}/lib/Gui.jar</ghidra.gui.jar>
     <maven.deploy.skip>true</maven.deploy.skip>
     <maven.install.skip>true</maven.install.skip>
     <maven.build.timestamp.format>yyyyMMdd-HHmmss</maven.build.timestamp.format>
     <revision>dev</revision>
+    <git.metadata.phase>initialize</git.metadata.phase>
     <ghidra.version>11.4.2</ghidra.version>
     <release.label>${git.commit.id.abbrev}-${maven.build.timestamp}</release.label>
     <plugin.zip.filename>GhydraMCP-${release.label}.zip</plugin.zip.filename>
@@ -99,6 +102,20 @@
       <scope>system</scope>
       <systemPath>${ghidra.base.jar}</systemPath>
     </dependency>
+    <dependency>
+      <groupId>ghidra</groupId>
+      <artifactId>FileSystem</artifactId>
+      <version>11.4.2</version>
+      <scope>system</scope>
+      <systemPath>${ghidra.filesystem.jar}</systemPath>
+    </dependency>
+    <dependency>
+      <groupId>ghidra</groupId>
+      <artifactId>Gui</artifactId>
+      <version>11.4.2</version>
+      <scope>system</scope>
+      <systemPath>${ghidra.gui.jar}</systemPath>
+    </dependency>
 
     <!-- Test dependencies -->
     <dependency>
@@ -138,7 +155,7 @@
         <executions>
           <execution>
             <id>get-git-info</id>
-            <phase>initialize</phase>
+            <phase>${git.metadata.phase}</phase>
             <goals>
               <goal>revision</goal>
             </goals>
@@ -148,8 +165,11 @@
           <gitDescribe>
             <tags>true</tags>
           </gitDescribe>
-          <generateGitPropertiesFile>true</generateGitPropertiesFile>
-          <generateGitPropertiesFilename>${project.build.outputDirectory}/git.properties</generateGitPropertiesFilename>
+          <!-- Only the abbreviated revision is needed for release filenames. -->
+          <generateGitPropertiesFile>false</generateGitPropertiesFile>
+          <includeOnlyProperties>
+            <includeOnlyProperty>^git\.commit\.id\.abbrev$</includeOnlyProperty>
+          </includeOnlyProperties>
           <commitIdGenerationMode>full</commitIdGenerationMode>
         </configuration>
       </plugin>
@@ -174,9 +194,6 @@
               <Plugin-Description>Expose multiple Ghidra tools to MCP servers with variable management</Plugin-Description>
             </manifestEntries>
           </archive>
-          <excludes>
-            <exclude>**/App.class</exclude>
-          </excludes>
           <outputDirectory>${project.build.directory}</outputDirectory>
         </configuration>
         <executions>
@@ -186,6 +203,7 @@
               <includes>
                 <include>eu/starsong/ghidra/GhydraMCPPlugin*.class</include>
                 <include>eu/starsong/ghidra/reload/**</include>
+                <include>eu/starsong/ghidra/documents/**</include>
               </includes>
             </configuration>
           </execution>
@@ -199,6 +217,7 @@
               <excludes>
                 <exclude>eu/starsong/ghidra/GhydraMCPPlugin*.class</exclude>
                 <exclude>eu/starsong/ghidra/reload/**</exclude>
+                <exclude>eu/starsong/ghidra/documents/**</exclude>
               </excludes>
               <archive>
                 <manifestEntries>
@@ -318,6 +337,8 @@
         <ghidra.decompiler.jar>${env.GHIDRA_HOME}/Ghidra/Features/Decompiler/lib/Decompiler.jar</ghidra.decompiler.jar>
         <ghidra.utility.jar>${env.GHIDRA_HOME}/Ghidra/Framework/Utility/lib/Utility.jar</ghidra.utility.jar>
         <ghidra.base.jar>${env.GHIDRA_HOME}/Ghidra/Features/Base/lib/Base.jar</ghidra.base.jar>
+        <ghidra.filesystem.jar>${env.GHIDRA_HOME}/Ghidra/Framework/FileSystem/lib/FileSystem.jar</ghidra.filesystem.jar>
+        <ghidra.gui.jar>${env.GHIDRA_HOME}/Ghidra/Framework/Gui/lib/Gui.jar</ghidra.gui.jar>
       </properties>
     </profile>
 

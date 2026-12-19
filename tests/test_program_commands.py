@@ -27,8 +27,9 @@ class ProgramCommandTests(unittest.TestCase):
         post.assert_called_once_with(8193, 'programs/Project%3A%2Fnested%2Fimage%20%2B%20name/save', {})
 
     def test_save_defaults_to_api_working_program(self):
-        with patch.object(bridge, 'safe_post', return_value={'success': True, 'result': {}}) as post:
-            bridge.programs_save()
+        payload = {'success': True, 'result': {'programId': 'P:/sample.bin', 'saved': True}}
+        with patch.object(bridge, 'safe_post', return_value=payload) as post:
+            self.assertEqual(json.loads(bridge.programs_save()), payload)
         post.assert_called_once_with(8193, 'program/save', {})
 
     def test_open_is_quiet_and_activation_is_explicit(self):
@@ -42,10 +43,34 @@ class ProgramCommandTests(unittest.TestCase):
         response = {'success': False, 'result': {'saved': 1, 'failed': 1, 'programs': [
             {'programId': 'P:/busy', 'status': 'failed', 'error': {'code': 'PROGRAM_BUSY'}}]},
             'error': {'code': 'SAVE_ALL_INCOMPLETE', 'message': 'Some saves failed'}}
-        with patch.object(bridge, 'safe_post', return_value=response):
+        with patch.object(bridge, 'get_instance_url', return_value='http://example.invalid:8193'), \
+                patch.object(bridge.requests, 'request') as post:
+            post.return_value.status_code = 207
+            post.return_value.json.return_value = response
             output = json.loads(bridge.programs_saveall())
         self.assertEqual(output['result']['programs'][0]['error']['code'], 'PROGRAM_BUSY')
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args, ('POST', 'http://example.invalid:8193/programs/saveall'))
+        self.assertEqual(post.call_args.kwargs['json'], {})
+        self.assertFalse(output['success'])
         self.assertEqual(output['result']['saved'], 1)
+
+    def test_save_errors_reach_the_client(self):
+        payload = {'success': False, 'error': {'code': 'PROGRAM_BUSY', 'message': 'Busy'}}
+        with patch.object(bridge, 'safe_post', return_value=payload):
+            self.assertEqual(json.loads(bridge.programs_save()), payload)
+
+    def test_save_reports_timeout_without_retry(self):
+        with patch.object(bridge, 'get_instance_url', return_value='http://example.invalid:8193'), \
+                patch.object(bridge.requests, 'request', side_effect=requests.Timeout) as request:
+            result = json.loads(bridge.programs_save())
+        request.assert_called_once()
+        self.assertEqual(request.call_args.kwargs['timeout'], bridge.DEFAULT_TIMEOUT)
+        self.assertEqual(result['error']['code'], 'REQUEST_TIMEOUT')
+
+    def test_save_tools_are_registered(self):
+        names = {tool.name for tool in asyncio.run(bridge.mcp.list_tools())}
+        self.assertTrue({'programs_save', 'programs_saveall'}.issubset(names))
 
     def test_cli_save_alias_and_encoded_id(self):
         with patch('ghydra.cli.main.ConfigManager.load', return_value=GhidraConfig()), \

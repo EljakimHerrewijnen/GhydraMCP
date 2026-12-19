@@ -75,6 +75,11 @@ public final class TransactionHelper {
                 if (tx >= 0 && !program.endTransaction(tx, commit) && commit) {
                     throw new TransactionException("Transaction did not commit: " + name);
                 }
+                if (tx >= 0 && commit && eu.starsong.ghidra.workbench.RequestContext.current() != null &&
+                        eu.starsong.ghidra.workbench.RequestContext.current().write) {
+                    try { program.save("Workbench local edit", ghidra.util.task.TaskMonitor.DUMMY); }
+                    catch (Exception failure) { throw new TransactionException("LOCAL_SAVE_FAILED: edit remains in memory; save explicitly before closing", failure); }
+                }
             } finally {
                 running.remove(program);
                 if (running.isEmpty()) active.remove();

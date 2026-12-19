@@ -15,7 +15,7 @@ import java.io.IOException;
 public final class ProgramAccess {
     private ProgramAccess() {}
 
-    public static Program getCurrentProgram(PluginTool tool) { return ProgramState.current(tool); }
+    public static Program getCurrentProgram(PluginTool tool) { return eu.starsong.ghidra.workbench.RequestContext.current() == null ? ProgramState.current(tool) : eu.starsong.ghidra.workbench.RequestContext.program(); }
     public static void select(PluginTool tool, Program program) { ProgramState.select(tool, program); }
     public static void followGui(PluginTool tool) { ProgramState.followGui(tool); }
     public static Program[] getOpenPrograms(PluginTool tool) { return ProgramState.programs(tool); }

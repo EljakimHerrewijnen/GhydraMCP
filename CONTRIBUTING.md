@@ -13,18 +13,10 @@ Thank you for your interest in contributing to GhydraMCP! This document provides
 
 ## Project Structure
 
-GhydraMCP consists of two main components:
-
-1. **Java Plugin for Ghidra** (`src/main/java/eu/starsong/ghidra/`):
-   - Main class: `GhydraMCPPlugin.java`
-   - API constants: `api/ApiConstants.java`
-   - Endpoints: `endpoints/` directory
-   - Data models: `model/` directory
-   - Utilities: `util/` directory
-
-2. **Python MCP Bridge** (`bridge_mcp_hydra.py`):
-   - Implements the Model Context Protocol (MCP)
-   - Connects AI assistants to the Ghidra plugin via HTTP
+- `src/main/java/eu/starsong/ghidra/` contains the plugin, loader, backend, HTTP endpoints and workbench.
+- `bridge_mcp_hydra.py` implements the MCP bridge.
+- `ghydra/` contains the command-line client.
+- [TESTING.md](TESTING.md) describes the test suites and their dependencies.
 
 ## Development Setup
 
@@ -73,18 +65,12 @@ The public `reload.Backend`, `BackendContext`, and `ProgramState` types form the
 
 Incompatible changes to this boundary require incrementing `BackendStore.PROTOCOL` and the matching `Ghydra-Loader-Protocol` Maven manifest entry, then reinstalling/restarting the loader. Changes to the HTTP API version likewise require matching `BackendStore.API_VERSION`, `ApiConstants.API_VERSION`, the backend manifest, and bridge compatibility. Backend JARs may contain implementation classes under `eu.starsong.ghidra` but cannot include loader classes or replace Ghidra classes. New Python MCP tool definitions require reconnecting the MCP client. See [TESTING.md](TESTING.md) for isolated reload checks and the live GUI test procedure.
 
-### Python Bridge Setup
+### Python setup
 
-Install the required Python dependencies:
-
-```bash
-pip install mcp==1.6.0 requests==2.32.3
-```
-
-Or use uv:
+Install the CLI and bridge into a virtual environment from the repository root.
 
 ```bash
-uv pip install mcp==1.6.0 requests==2.32.3
+python -m pip install -e .
 ```
 
 ## Versioning
@@ -93,33 +79,10 @@ GhydraMCP follows semantic versioning (SemVer) and uses explicit API versions:
 
 GitHub releases are built from version tags in the form `vX.Y.Z`. The workflow uses that tag as the zip filename label so release assets are published as `GhydraMCP-vX.Y.Z.zip` and `GhydraMCP-Complete-vX.Y.Z.zip`.
 
-### Version Numbers
-
-When making changes, update version numbers in these locations:
-
-1. **Plugin Version** in `src/main/java/eu/starsong/ghidra/api/ApiConstants.java`:
-   ```java
-   public static final String PLUGIN_VERSION = "v2.0.0";
-   ```
-
-2. **Bridge Version** in `bridge_mcp_hydra.py`:
-   ```python
-   BRIDGE_VERSION = "v2.0.0"
-   ```
-
-### API Versions
-
-The API version is tracked separately from the implementation version:
-
-1. **API Version** in `src/main/java/eu/starsong/ghidra/api/ApiConstants.java`:
-   ```java
-   public static final int API_VERSION = 2;
-   ```
-
-2. **Required API Version** in `bridge_mcp_hydra.py`:
-   ```python
-   REQUIRED_API_VERSION = 2
-   ```
+The plugin and bridge report their implementation versions through
+`PLUGIN_VERSION` in `ApiConstants.java` and `BRIDGE_VERSION` in
+`bridge_mcp_hydra.py`. The bridge compares `REQUIRED_API_VERSION` with
+the plugin's `API_VERSION` when connecting.
 
 ### When to Update Versions
 
@@ -241,17 +204,8 @@ Closes #123
 
 ## Testing
 
-Please include appropriate tests for your changes:
-
-1. **HTTP API Tests**: For Java plugin endpoint changes
-2. **MCP Bridge Tests**: For Python bridge functionality
-
-Run the tests with:
-```bash
-python run_tests.py
-```
-
-See TESTING.md for more detailed information on testing procedures.
+Run `python -m unittest discover -s tests` for offline checks. For Java changes,
+run the relevant [Ghidra integration tests](TESTING.md) before submitting a PR.
 
 ## Questions and Support
 

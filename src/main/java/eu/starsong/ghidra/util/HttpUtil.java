@@ -142,11 +142,6 @@ public class HttpUtil {
         byte[] body = exchange.getRequestBody().readAllBytes();
         String bodyStr = new String(body, StandardCharsets.UTF_8);
         
-        // Debug - log request details
-        String method = exchange.getRequestMethod();
-        String path = exchange.getRequestURI().getPath();
-        Msg.info(HttpUtil.class, "DEBUG " + method + " " + path + " body: " + bodyStr);
-        
         Map<String, String> params = new HashMap<>();
 
         try {
@@ -164,8 +159,8 @@ public class HttpUtil {
                 }
             }
         } catch (Exception e) {
-            Msg.error(HttpUtil.class, "Failed to parse JSON request body: " + bodyStr, e);
-            throw new IOException("Invalid JSON request body: " + e.getMessage(), e);
+            // Parser messages can include input values and callers log this exception.
+            throw new IOException("Invalid JSON request body");
         }
         return params;
     }

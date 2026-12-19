@@ -70,6 +70,8 @@ public class AutomationEndpoints extends AbstractEndpoint {
         features.put("variable_ids", true);
         features.put("variable_mutation_by_id", true);
         features.put("address_targeted_function_writes", true);
+        features.put("function_properties", true);
+        features.put("signature_varargs", true);
         features.put("run_batch", true);
         features.put("dossier", true);
         features.put("save_program", true);
@@ -79,6 +81,12 @@ public class AutomationEndpoints extends AbstractEndpoint {
         features.put("quiet_api_mutations", true);
         features.put("gui_mutation_opt_in", true);
         features.put("background_program_copy", true);
+        features.put("saved_pe_import", true);
+        features.put("saved_pe_relocation", true);
+        features.put("prune_empty_project_folders", true);
+        features.put("project_json_documents", true);
+        features.put("saved_binary_import", true);
+        features.put("elf_language_override", true);
 
         List<String> batchOps = new ArrayList<>();
         batchOps.add("ensure_memory_block");
